@@ -1,24 +1,16 @@
-// 服务器 B：Cloudflare Pages Function + D1（独立数据库）
-// 路由：
-//   GET  /api/sync/health  -> {ok:true,server:"B",db:true/false}
-//   POST /api/sync/push    -> 影子同步写入（Bearer 为现有登录令牌，服务端向 A 校验身份）
-//   GET  /api/sync/pull    -> 拉取本账号最新快照（Bearer 同上）
-// 部署前提：Cloudflare Pages 项目绑定 D1 数据库，绑定名 DB，并执行 d1-schema.sql 建表。
-// 影子阶段身份校验借 A（Supabase）；三写两确认阶段换自有账号哈希校验，接口形状不变。
-// 【2026-12-18 CAS 修复】快照带 version 版本号：push 带 baseVersion 时做乐观锁，
-// 与服务端当前 version 不一致返回 409 {error:"version-conflict", version, hash}，拒绝覆盖
-// （双设备并发/旧包回写不再静默盖掉新数据）；成功 version+1 并返回新 version，pull 也返回 version。
-// 兼容旧客户端：不带 baseVersion 的 push 仍按旧逻辑接受（但会推进 version）；
-// 客户端全量升级后把 Pages 环境变量 SYNC_CAS_STRICT=1 打开，不带 baseVersion 一律 409。
-// 前置：先在 D1 执行 sql/d1-sync-cas.sql 给 sync_snapshots 加 version 列。
 
 const SUPABASE = "https://koxqndylpugndcpoebgr.supabase.co";
-const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_PUSH_BYTES = 2 * 1024 * 1024;
+const MAX_AUTH_BYTES = 64 * 1024;
+const MAX_PROFILE_BYTES = 16 * 1024;
+const PBKDF2_ITERATIONS = 100000; // Cloudflare WebCrypto 上限即 100000，三台统一此值
+const TOKEN_TTL_MS = 30 * 24 * 3600 * 1000;
+const RESERVED = ["__proto__", "__guest__", "constructor", "prototype", "tostring", "valueof", "admin", "system"];
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Replicate-Secret",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -29,111 +21,597 @@ function json(obj, status) {
   });
 }
 
-// 向 A 校验登录令牌，返回 {username} 或 null。anon key 由 Pages 环境变量 SB_ANON_KEY 提供。
-async function verifyUser(request, env) {
-  const auth = request.headers.get("Authorization") || "";
-  if (!auth.startsWith("Bearer ") || !env.SB_ANON_KEY) return null;
-  let r;
-  try {
-    r = await fetch(SUPABASE + "/auth/v1/user", {
-      headers: { apikey: env.SB_ANON_KEY, Authorization: auth },
-    });
-  } catch (e) {
-    return null;
-  }
-  if (!r.ok) return null;
-  const u = await r.json().catch(() => null);
-  const email = u && u.email ? String(u.email) : "";
-  const username = email.split("@")[0];
-  return username ? { username } : null;
+// ---------- 编码 / 哈希工具（WebCrypto，Cloudflare / Neon / Node 均可用） ----------
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function b64encode(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function b64decode(str) {
+  const s = atob(str);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+function b64urlEncode(bytes) {
+  return b64encode(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64urlDecode(str) {
+  let s = String(str).replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return b64decode(s);
+}
+function hexEncode(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, "0");
+  return s;
+}
+function timingSafeEqual(a, b) {
+  const x = enc.encode(String(a)), y = enc.encode(String(b));
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x[i % x.length] || 0) ^ (y[i % y.length] || 0);
+  return diff === 0;
+}
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return hexEncode(new Uint8Array(buf));
+}
+async function hmacHex(keyText, msgText) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(keyText), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(msgText));
+  return hexEncode(new Uint8Array(sig));
+}
+async function pbkdf2Hash(password, saltB64, iterations) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: b64decode(saltB64), iterations: iterations },
+    key, 256);
+  return "pbkdf2-sha256:" + iterations + ":" + b64encode(new Uint8Array(bits));
+}
+function parseHash(hash) {
+  const m = /^pbkdf2-sha256:(\d+):([A-Za-z0-9+/=]+)$/.exec(String(hash || ""));
+  if (!m) return null;
+  const iterations = Number(m[1]);
+  let raw;
+  try { raw = b64decode(m[2]); } catch (e) { return null; }
+  if (iterations < 10000 || iterations > PBKDF2_ITERATIONS || raw.length !== 32) return null;
+  return { iterations: iterations };
+}
+function validSalt(salt) {
+  if (typeof salt !== "string" || salt.length > 64) return false;
+  try { const b = b64decode(salt); return b.length >= 12 && b.length <= 32; } catch (e) { return false; }
+}
+async function verifyPassword(password, account) {
+  const p = parseHash(account.hash);
+  if (!p || !validSalt(account.salt)) return false;
+  const got = await pbkdf2Hash(password, account.salt, p.iterations);
+  return timingSafeEqual(got, account.hash);
+}
+async function newCredential(password) {
+  const salt = b64encode(crypto.getRandomValues(new Uint8Array(16)));
+  return { salt: salt, hash: await pbkdf2Hash(password, salt, PBKDF2_ITERATIONS) };
+}
+function canonical(obj) {
+  if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+  if (Array.isArray(obj)) return "[" + obj.map(canonical).join(",") + "]";
+  return "{" + Object.keys(obj).sort().map(function (k) {
+    return JSON.stringify(k) + ":" + canonical(obj[k]);
+  }).join(",") + "}";
+}
+async function accountHash(rec) {
+  return sha256Hex(rec.salt + ":" + rec.hash + ":" + rec.version + ":" + canonical(rec.profile || {}));
 }
 
-export async function onRequest(context) {
-  const { request, env, params } = context;
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-
-  const parts = Array.isArray(params.path) ? params.path : [params.path].filter(Boolean);
-  const route = parts.join("/");
-
-  if (route === "health") {
-    let db = false;
-    if (env.DB) {
-      try {
-        await env.DB.prepare("SELECT 1 AS ok").first();
-        db = true;
-      } catch (e) { db = false; }
-    }
-    return json({ ok: true, server: "B", db });
+// ---------- 校验 ----------
+function normUsername(u) {
+  const s = String(u || "").trim().toLowerCase();
+  if (!/^[a-z0-9_]{2,16}$/.test(s) || RESERVED.indexOf(s) >= 0) return null;
+  return s;
+}
+function validPassword(p) { return typeof p === "string" && p.length >= 6 && p.length <= 128; }
+function cleanProfile(profile) {
+  if (profile === undefined || profile === null) return {};
+  if (typeof profile !== "object" || Array.isArray(profile)) return null;
+  const copy = {};
+  for (const k of Object.keys(profile)) {
+    if (["password", "token", "secret", "salt", "hash"].indexOf(k.toLowerCase()) >= 0) continue;
+    copy[k] = profile[k];
   }
+  if (JSON.stringify(copy).length > MAX_PROFILE_BYTES) return null;
+  return copy;
+}
+function clampTs(ts) {
+  const now = Date.now();
+  const n = Number(ts);
+  if (!n || n < 0) return now;
+  return Math.min(n, now + 5 * 60 * 1000); // 防时钟跑偏把未来版本顶死
+}
+function validVersion(v, fallback) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 1000000000) return fallback;
+  return n;
+}
 
-  if (!env.DB) return json({ ok: false, error: "db-not-bound" }, 503);
+// ---------- 自有令牌（HMAC-SHA256）----------
+// 格式 v1.<base64url(payload)>.<base64url(sig)>，payload={sub,iat,exp,ver,epoch,srv}
+// B/C 配同一把 TOKEN_SECRET 时令牌互通。epoch 存 profile._tokenEpoch，只在改密时 +1：
+// 改密后旧令牌失效，普通 profile 更新不误杀令牌；某台还没补写到改密时旧令牌在该台仍有效
+// （最终一致的固有窗口，两确认保证至少两台已撤销）。
+// 没配 TOKEN_SECRET 时降级：密码校验照常，但不发令牌（token:null），push/pull 只认 A 令牌。
+// 绝不使用写死的兜底密钥。
+function epochOf(account) {
+  const e = account && account.profile ? Number(account.profile._tokenEpoch) : 0;
+  return Number.isInteger(e) && e >= 0 ? e : 0;
+}
+async function issueToken(ctx, account) {
+  const secret = ctx.env("TOKEN_SECRET");
+  if (!secret) return { token: null, tokenMode: "none-no-secret", expires_at: null };
+  const now = Date.now();
+  const payload = { sub: account.username, iat: now, exp: now + TOKEN_TTL_MS, ver: account.version,
+                    epoch: epochOf(account), srv: ctx.server };
+  const body = "v1." + b64urlEncode(enc.encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
+  return { token: body + "." + b64urlEncode(new Uint8Array(sig)), tokenMode: "hmac", expires_at: payload.exp };
+}
+async function verifyOwnToken(ctx, token) {
+  const secret = ctx.env("TOKEN_SECRET");
+  if (!secret || !token.startsWith("v1.")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const body = parts[0] + "." + parts[1];
+  let payload;
+  try { payload = JSON.parse(dec.decode(b64urlDecode(parts[1]))); } catch (e) { return null; }
+  if (!payload || !payload.sub || !payload.exp || payload.exp < Date.now()) return null;
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
+  if (!timingSafeEqual(b64urlEncode(new Uint8Array(sig)), parts[2])) return null;
+  const account = await ctx.store.getAccount(payload.sub);
+  if (!account) return null; // 本台还没复制到该账号：客户端应先登录/补写本台
+  if (epochOf(account) !== (payload.epoch || 0)) return null; // 已改密，旧令牌作废
+  return { username: account.username, via: "own", version: account.version };
+}
+// 向 A（Supabase）校验现有登录令牌，影子阶段兼容路径保留。
+async function verifyAToken(ctx, auth) {
+  const anon = ctx.env("SB_ANON_KEY");
+  if (!anon) return null;
+  let r;
+  try {
+    r = await fetch(SUPABASE + "/auth/v1/user", { headers: { apikey: anon, Authorization: auth } });
+  } catch (e) { return null; }
+  if (!r.ok) return null;
+  const u = await r.json().catch(function () { return null; });
+  const email = u && u.email ? String(u.email) : "";
+  const username = normUsername(email.split("@")[0]);
+  return username ? { username: username, via: "A" } : null;
+}
+async function authenticate(ctx, request) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return null;
+  const token = auth.slice(7).trim();
+  if (token.startsWith("v1.")) return verifyOwnToken(ctx, token);
+  return verifyAToken(ctx, auth);
+}
 
-  const user = await verifyUser(request, env);
+// ---------- 登录失败限速（单 isolate 内存，尽力而为；多 isolate 下不精确，见 PROTOCOL.md）----------
+const failMap = new Map();
+function rateLimited(username) {
+  const rec = failMap.get(username);
+  if (!rec) return 0;
+  if (Date.now() - rec.first > 10 * 60 * 1000) { failMap.delete(username); return 0; }
+  return rec.count >= 10 ? Math.ceil((rec.first + 10 * 60 * 1000 - Date.now()) / 1000) : 0;
+}
+function noteFail(username) {
+  const now = Date.now();
+  const rec = failMap.get(username);
+  if (!rec || now - rec.first > 10 * 60 * 1000) failMap.set(username, { count: 1, first: now });
+  else rec.count++;
+  if (failMap.size > 5000) failMap.clear();
+}
+function noteOk(username) { failMap.delete(username); }
+
+async function readJson(request, maxBytes) {
+  const text = await request.text();
+  if (text.length > maxBytes) return { error: "too-large", status: 413 };
+  try { return { body: JSON.parse(text) }; } catch (e) { return { error: "bad-json", status: 400 }; }
+}
+function ackOf(ctx, eventId, hash, ts, extra) {
+  return Object.assign({ server: ctx.server, eventId: eventId || null, hash: hash, ts: ts }, extra || {});
+}
+async function accountAck(ctx, rec, eventId, extra) {
+  return ackOf(ctx, eventId, await accountHash(rec), rec.updated_at,
+    Object.assign({ version: rec.version }, extra || {}));
+}
+function publicAccount(ctx, rec) {
+  return { server: ctx.server, username: rec.username, profile: rec.profile || {},
+           version: rec.version, updated_at: rec.updated_at };
+}
+
+// 从请求体取凭据：明文模式 {password}（服务端算哈希）或哈希模式 {salt,hash}
+// （客户端算好同一份记录三写 A/B/C，明文不进 B/C；补写队列只存盐/哈希）。
+async function credentialFrom(body, passwordField, saltField, hashField) {
+  if (body[saltField] !== undefined || body[hashField] !== undefined) {
+    if (!validSalt(body[saltField]) || !parseHash(body[hashField])) return null;
+    return { salt: body[saltField], hash: body[hashField], mode: "hash" };
+  }
+  if (!validPassword(body[passwordField])) return null;
+  const c = await newCredential(body[passwordField]);
+  return { salt: c.salt, hash: c.hash, mode: "password" };
+}
+
+async function handleRegister(ctx, request) {
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const username = normUsername(body.username);
+  if (!username) return json({ ok: false, error: "bad-username" }, 400);
+  const profile = cleanProfile(body.profile);
+  if (profile === null) return json({ ok: false, error: "bad-profile" }, 400);
+  const cred = await credentialFrom(body, "password", "salt", "hash");
+  if (!cred) return json({ ok: false, error: "bad-credential" }, 400);
+  const version = validVersion(body.version, 1);
+  const ts = clampTs(body.ts);
+  profile._tokenEpoch = 0;
+  const rec = { username: username, salt: cred.salt, hash: cred.hash, profile: profile, updated_at: ts, version: version };
+
+  let existing = await ctx.store.getAccount(username);
+  if (!existing) {
+    const inserted = await ctx.store.insertAccount(rec);
+    if (inserted) {
+      const t = await issueToken(ctx, rec);
+      return json(Object.assign({ ok: true, created: true }, publicAccount(ctx, rec), t,
+        { ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }), 201);
+    }
+    existing = await ctx.store.getAccount(username); // 并发注册竞态，重读后走已存在分支
+    if (!existing) return json({ ok: false, error: "internal" }, 500);
+  }
+  // 已存在：凭据相同视为三写重试/补写，幂等成功（等同登录校验，不额外泄露）；
+  // 凭据不同才是真冲突。绝不覆盖已有凭据（覆盖走 replicate 密钥或 change-password）。
+  const same = (cred.mode === "hash" && cred.salt === existing.salt && cred.hash === existing.hash) ||
+    (cred.mode === "password" && await verifyPassword(body.password, existing));
+  if (!same) return json({ ok: false, error: "username-taken", version: existing.version, updated_at: existing.updated_at }, 409);
+  let cur = existing;
+  if (version > existing.version) { // 补写带来了更新的 profile/版本
+    if (body.profile !== undefined) profile._tokenEpoch = epochOf(existing);
+    const upd = { username: username, salt: existing.salt, hash: existing.hash,
+                  profile: body.profile !== undefined ? profile : existing.profile,
+                  updated_at: ts, version: version };
+    if (await ctx.store.updateAccount(upd)) cur = upd;
+    else cur = (await ctx.store.getAccount(username)) || existing;
+  }
+  const t = await issueToken(ctx, cur);
+  return json(Object.assign({ ok: true, created: false, existed: true, deduped: true },
+    publicAccount(ctx, cur), t,
+    { ack: await accountAck(ctx, cur, body.eventId, { applied: true, deduped: true }) }));
+}
+
+async function handleLogin(ctx, request) {
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const username = normUsername(body.username);
+  if (!username || !validPassword(body.password)) return json({ ok: false, error: "invalid-credentials" }, 401);
+  const wait = rateLimited(username);
+  if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
+  const account = await ctx.store.getAccount(username);
+  if (!account) {
+    await pbkdf2Hash(body.password, b64encode(new Uint8Array(16)), PBKDF2_ITERATIONS); // 抹平时序
+    noteFail(username);
+    return json({ ok: false, error: "invalid-credentials" }, 401);
+  }
+  if (!(await verifyPassword(body.password, account))) {
+    noteFail(username);
+    return json({ ok: false, error: "invalid-credentials" }, 401);
+  }
+  noteOk(username);
+  const t = await issueToken(ctx, account);
+  return json(Object.assign({ ok: true }, publicAccount(ctx, account), t));
+}
+
+// 取盐：客户端算哈希三写/改密 proof 前用。未知账号返回确定性假盐，避免枚举。
+async function handleSalt(ctx, request) {
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const username = normUsername((r.body || {}).username);
+  if (!username) return json({ ok: false, error: "bad-username" }, 400);
+  const account = await ctx.store.getAccount(username);
+  if (account) {
+    const p = parseHash(account.hash);
+    return json({ ok: true, server: ctx.server, salt: account.salt, iterations: p ? p.iterations : PBKDF2_ITERATIONS });
+  }
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode("danzhao-fake-salt:" + username));
+  return json({ ok: true, server: ctx.server,
+                salt: b64encode(new Uint8Array(digest).slice(0, 16)), iterations: PBKDF2_ITERATIONS });
+}
+
+async function handleChangePassword(ctx, request) {
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const username = normUsername(body.username);
+  if (!username) return json({ ok: false, error: "bad-username" }, 400);
+  const wait = rateLimited(username);
+  if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
+  const cur = await ctx.store.getAccount(username);
+  if (!cur) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  const cred = await credentialFrom(body, "newPassword", "newSalt", "newHash");
+  if (!cred) return json({ ok: false, error: "bad-credential" }, 400);
+  const version = validVersion(body.version, cur.version + 1);
+  // 补写重试：新凭据已是当前凭据且版本不旧 -> 幂等成功
+  if (cred.mode === "hash" && cred.salt === cur.salt && cred.hash === cur.hash && version >= cur.version) {
+    const t = await issueToken(ctx, cur);
+    return json(Object.assign({ ok: true, deduped: true }, publicAccount(ctx, cur), t,
+      { ack: await accountAck(ctx, cur, body.eventId, { applied: true, deduped: true }) }));
+  }
+  // 验旧凭据：明文 oldPassword，或 proof=HMAC(旧hash, "change-password:用户:eventId:version:新hash")
+  // proof 模式让补写队列不存明文、且绑定单个事件不可改用。
+  let oldOk = false;
+  if (typeof body.oldPassword === "string") oldOk = await verifyPassword(body.oldPassword, cur);
+  else if (typeof body.proof === "string" && body.eventId && cred.mode === "hash") {
+    const expect = await hmacHex(cur.hash,
+      "change-password:" + username + ":" + body.eventId + ":" + version + ":" + cred.hash);
+    oldOk = timingSafeEqual(expect, body.proof);
+  }
+  if (!oldOk) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  if (version <= cur.version)
+    return json({ ok: false, error: "version-conflict", version: cur.version, updated_at: cur.updated_at }, 409);
+  const profile = body.profile !== undefined ? cleanProfile(body.profile) : Object.assign({}, cur.profile);
+  if (profile === null) return json({ ok: false, error: "bad-profile" }, 400);
+  profile._tokenEpoch = epochOf(cur) + 1; // 改密撤销旧令牌
+  const rec = { username: username, salt: cred.salt, hash: cred.hash, profile: profile,
+                updated_at: clampTs(body.ts), version: version };
+  if (!(await ctx.store.updateAccount(rec))) {
+    const now = await ctx.store.getAccount(username);
+    return json({ ok: false, error: "version-conflict",
+                  version: now ? now.version : cur.version, updated_at: now ? now.updated_at : cur.updated_at }, 409);
+  }
+  noteOk(username);
+  const t = await issueToken(ctx, rec);
+  return json(Object.assign({ ok: true }, publicAccount(ctx, rec), t,
+    { ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }));
+}
+
+// 服务端间/管理员复制：可覆盖凭据，必须带 REPLICATE_SECRET（环境变量），没配则关闭（fail-closed）。
+// 客户端绝不能持有这把密钥；客户端三写走 register/change-password，见 PROTOCOL.md。
+async function handleReplicate(ctx, request) {
+  const secret = ctx.env("REPLICATE_SECRET");
+  if (!secret) return json({ ok: false, error: "replicate-disabled" }, 503);
+  const given = request.headers.get("X-Replicate-Secret") ||
+    (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!given || !timingSafeEqual(given, secret)) return json({ ok: false, error: "unauthorized" }, 401);
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const username = normUsername(body.username);
+  if (!username || !validSalt(body.salt) || !parseHash(body.hash))
+    return json({ ok: false, error: "bad-record" }, 400);
+  const profile = cleanProfile(body.profile);
+  if (profile === null) return json({ ok: false, error: "bad-profile" }, 400);
+  const rec = { username: username, salt: body.salt, hash: body.hash, profile: profile,
+                updated_at: clampTs(body.updated_at || body.ts), version: validVersion(body.version, 1) };
+  const cur = await ctx.store.getAccount(username);
+  if (!cur) {
+    if (await ctx.store.insertAccount(rec))
+      return json({ ok: true, server: ctx.server, applied: true, deduped: false,
+                    ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }, 201);
+  } else if (rec.version > cur.version ||
+             (rec.version === cur.version && rec.updated_at > cur.updated_at &&
+              (rec.hash !== cur.hash || canonical(rec.profile) !== canonical(cur.profile || {})))) {
+    // 同版本同时间戳的等值更新走 updateAccount 的 version< 条件会失败，单独处理：
+    if (rec.version === cur.version) rec.version = cur.version; // 保持版本，仅内容更新需强制写
+    const applied = rec.version > cur.version
+      ? await ctx.store.updateAccount(rec)
+      : await ctx.store.forceUpdateAccount(rec);
+    if (applied)
+      return json({ ok: true, server: ctx.server, applied: true, deduped: false,
+                    ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) });
+  }
+  const now = (await ctx.store.getAccount(username)) || cur || rec;
+  const identical = now.salt === rec.salt && now.hash === rec.hash && now.version >= rec.version;
+  return json({ ok: true, server: ctx.server, applied: false, deduped: identical, stale: !identical,
+                version: now.version, updated_at: now.updated_at,
+                ack: await accountAck(ctx, now, body.eventId, { applied: false, deduped: identical, stale: !identical }) });
+}
+
+async function handleProfile(ctx, request) {
+  const user = await authenticate(ctx, request);
   if (!user) return json({ ok: false, error: "unauthorized" }, 401);
-
-  if (route === "push" && request.method === "POST") {
-    const text = await request.text();
-    if (text.length > MAX_BYTES) return json({ ok: false, error: "too-large" }, 413);
-    let body;
-    try { body = JSON.parse(text); } catch (e) { return json({ ok: false, error: "bad-json" }, 400); }
-    if (!body || typeof body.hash !== "string" || !body.data || typeof body.data !== "object")
-      return json({ ok: false, error: "bad-body" }, 400);
-    const now = Date.now();
-    const strict = String(env.SYNC_CAS_STRICT || "") === "1";
-    const hasBase = Number.isInteger(body.baseVersion) && body.baseVersion >= 0;
-    if (strict && !hasBase) {
-      const cur0 = await env.DB.prepare(
-        "SELECT version, hash FROM sync_snapshots WHERE username = ?1").bind(user.username).first();
-      return json({ ok: false, error: "version-conflict", version: cur0?.version ?? 0, hash: cur0?.hash ?? null }, 409);
-    }
-    if (body.eventId) {
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO sync_events (id, username, hash, created_at) VALUES (?1, ?2, ?3, ?4)"
-      ).bind(String(body.eventId), user.username, body.hash, now).run();
-    }
-    const ts = Number(body.ts) || now;
-    const dataText = JSON.stringify(body.data);
-    if (hasBase) {
-      // CAS：原子条件更新，version 对不上 changes=0 即冲突，拒绝覆盖
-      let res;
-      if (body.baseVersion === 0) {
-        res = await env.DB.prepare(
-          "INSERT INTO sync_snapshots (username, hash, data, updated_at, version) VALUES (?1, ?2, ?3, ?4, 1) " +
-          "ON CONFLICT(username) DO NOTHING"
-        ).bind(user.username, body.hash, dataText, ts).run();
-      } else {
-        res = await env.DB.prepare(
-          "UPDATE sync_snapshots SET hash=?2, data=?3, updated_at=?4, version=version+1 " +
-          "WHERE username=?1 AND version=?5"
-        ).bind(user.username, body.hash, dataText, ts, body.baseVersion).run();
-      }
-      if (!res?.meta?.changes) {
-        const cur = await env.DB.prepare(
-          "SELECT version, hash, updated_at FROM sync_snapshots WHERE username = ?1").bind(user.username).first();
-        return json({ ok: false, error: "version-conflict", version: cur?.version ?? 0, hash: cur?.hash ?? null, updated_at: cur?.updated_at ?? null }, 409);
-      }
-      return json({ ok: true, server: "B", username: user.username, hash: body.hash, version: body.baseVersion + 1 });
-    }
-    // 旧客户端兼容路径：旧逻辑（时间戳不倒退）+ 推进 version，新客户端下次 pull 能拿到版本号
-    await env.DB.prepare(
-      "INSERT INTO sync_snapshots (username, hash, data, updated_at, version) VALUES (?1, ?2, ?3, ?4, 1) " +
-      "ON CONFLICT(username) DO UPDATE SET hash=excluded.hash, data=excluded.data, updated_at=excluded.updated_at, version=sync_snapshots.version+1 " +
-      "WHERE excluded.updated_at >= sync_snapshots.updated_at"
-    ).bind(user.username, body.hash, dataText, ts).run();
-    const cur = await env.DB.prepare(
-      "SELECT version FROM sync_snapshots WHERE username = ?1").bind(user.username).first();
-    return json({ ok: true, server: "B", username: user.username, hash: body.hash, version: cur?.version ?? 1 });
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const profile = cleanProfile(body.profile);
+  if (profile === null || body.profile === undefined) return json({ ok: false, error: "bad-profile" }, 400);
+  const cur = await ctx.store.getAccount(user.username);
+  if (cur) profile._tokenEpoch = epochOf(cur);
+  if (!cur) return json({ ok: false, error: "account-not-replicated" }, 404);
+  const version = validVersion(body.version, cur.version + 1);
+  if (version <= cur.version) {
+    if (canonical(profile) === canonical(cur.profile || {}))
+      return json(Object.assign({ ok: true, deduped: true }, publicAccount(ctx, cur),
+        { ack: await accountAck(ctx, cur, body.eventId, { applied: true, deduped: true }) }));
+    return json({ ok: false, error: "version-conflict", version: cur.version, updated_at: cur.updated_at }, 409);
   }
+  const rec = { username: cur.username, salt: cur.salt, hash: cur.hash, profile: profile,
+                updated_at: clampTs(body.ts), version: version };
+  if (!(await ctx.store.updateAccount(rec)))
+    return json({ ok: false, error: "version-conflict", version: cur.version }, 409);
+  const t = await issueToken(ctx, rec);
+  return json(Object.assign({ ok: true }, publicAccount(ctx, rec), t,
+    { ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }));
+}
 
-  if (route === "pull" && request.method === "GET") {
-    const row = await env.DB.prepare(
-      "SELECT hash, data, updated_at, version FROM sync_snapshots WHERE username = ?1"
-    ).bind(user.username).first();
-    if (!row) return json({ ok: true, server: "B", empty: true, version: 0 });
-    let data = null;
-    try { data = JSON.parse(row.data); } catch (e) { data = null; }
-    return json({ ok: true, server: "B", hash: row.hash, updated_at: row.updated_at, version: row.version ?? 0, data });
+async function handleAccount(ctx, request) {
+  const user = await authenticate(ctx, request);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  const cur = await ctx.store.getAccount(user.username);
+  if (!cur) return json({ ok: true, server: ctx.server, username: user.username, exists: false, via: user.via });
+  return json(Object.assign({ ok: true, exists: true, via: user.via }, publicAccount(ctx, cur)));
+}
+
+// 三写数据推送：eventId 去重 + 快照按 ts 只进不退。ack 表示本台已持久化 >= 该版本，
+// stale（本台已有更新快照）也算 ack，客户端据此凑两确认、决定补写队列去留。
+async function handlePush(ctx, request) {
+  const user = await authenticate(ctx, request);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  const r = await readJson(request, MAX_PUSH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  if (typeof body.hash !== "string" || !body.hash || !body.data || typeof body.data !== "object")
+    return json({ ok: false, error: "bad-body" }, 400);
+  if (body.username && normUsername(body.username) !== user.username)
+    return json({ ok: false, error: "username-mismatch" }, 403);
+  const ts = clampTs(body.ts);
+  const eventId = body.eventId ? String(body.eventId).slice(0, 128) : null;
+  let deduped = false;
+  if (eventId) {
+    const acks = (body.acks && typeof body.acks === "object") ? JSON.stringify(body.acks).slice(0, 4096) : null;
+    deduped = !(await ctx.store.insertEvent(
+      { id: eventId, username: user.username, hash: body.hash, ts: ts, acks: acks, created_at: Date.now() }));
   }
+  const applied = await ctx.store.upsertSnapshot(user.username, body.hash, body.data, ts);
+  return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
+                ack: ackOf(ctx, eventId, body.hash, ts, { applied: applied, deduped: deduped, stale: !applied }) });
+}
 
-  return json({ ok: false, error: "not-found" }, 404);
+async function handlePull(ctx, request) {
+  const user = await authenticate(ctx, request);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  const row = await ctx.store.getSnapshot(user.username);
+  if (!row) return json({ ok: true, server: ctx.server, username: user.username, empty: true, via: user.via });
+  return json({ ok: true, server: ctx.server, username: user.username, hash: row.hash,
+                updated_at: row.updated_at, data: row.data, via: user.via });
+}
+
+async function handleEvents(ctx, request) {
+  const user = await authenticate(ctx, request);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  const rows = await ctx.store.listEvents(user.username, 100);
+  return json({ ok: true, server: ctx.server, username: user.username, events: rows });
+}
+
+async function handle(ctx, request, route) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  try {
+    if (route === "health") {
+      const h = await ctx.store.health();
+      return json({ ok: true, server: ctx.server, db: h.db, protocol: 2,
+        auth: { ownAccounts: h.accounts, token: !!ctx.env("TOKEN_SECRET"),
+                aToken: !!ctx.env("SB_ANON_KEY"), replicate: !!ctx.env("REPLICATE_SECRET") } });
+    }
+    if (!ctx.store.ready()) return json({ ok: false, error: "db-not-bound" }, 503);
+    if (route === "register" && request.method === "POST") return await handleRegister(ctx, request);
+    if (route === "login" && request.method === "POST") return await handleLogin(ctx, request);
+    if (route === "salt" && request.method === "POST") return await handleSalt(ctx, request);
+    if (route === "change-password" && request.method === "POST") return await handleChangePassword(ctx, request);
+    if (route === "replicate" && request.method === "POST") return await handleReplicate(ctx, request);
+    if (route === "profile" && request.method === "POST") return await handleProfile(ctx, request);
+    if (route === "account" && request.method === "GET") return await handleAccount(ctx, request);
+    if (route === "push" && request.method === "POST") return await handlePush(ctx, request);
+    if (route === "pull" && request.method === "GET") return await handlePull(ctx, request);
+    if (route === "events" && request.method === "GET") return await handleEvents(ctx, request);
+    return json({ ok: false, error: "not-found" }, 404);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    console.error("sync-" + ctx.server + " error:", msg);
+    if (/no such table|does not exist|no such column/i.test(msg))
+      return json({ ok: false, error: "schema-missing", hint: "run migration v2 sql" }, 503);
+    return json({ ok: false, error: "internal" }, 500);
+  }
+}
+
+
+// 服务器 B：Cloudflare Pages Function + D1（独立数据库）
+// 路由：/api/sync/health|register|login|salt|change-password|replicate|profile|account|push|pull|events
+// 部署前提：Pages 绑定 D1（变量名 DB）并执行 d1-schema.sql（新库）或 d1-migration-v2.sql（旧库升级）；
+// 环境变量：TOKEN_SECRET（B/C 同一把，令牌互通）、REPLICATE_SECRET（可选）、SB_ANON_KEY（A 令牌兼容）。
+// 本文件由 three-server/tools/gen-servers.mjs 生成，改逻辑改生成器后重跑，勿手改本文件。
+function d1Store(db) {
+  function norm(row) {
+    if (!row) return null;
+    let profile = {};
+    try { profile = JSON.parse(row.profile || "{}"); } catch (e) { profile = {}; }
+    return { username: row.username, salt: row.salt, hash: row.hash, profile: profile,
+             updated_at: Number(row.updated_at), version: Number(row.version) };
+  }
+  function changes(res) { return res && res.meta ? Number(res.meta.changes || 0) : 0; }
+  return {
+    ready: function () { return !!db; },
+    health: async function () {
+      let ok = false, accounts = false;
+      if (db) {
+        try { await db.prepare("SELECT 1 AS ok").first(); ok = true; } catch (e) { ok = false; }
+        if (ok) {
+          try { await db.prepare("SELECT username FROM accounts LIMIT 1").first(); accounts = true; }
+          catch (e) { accounts = false; }
+        }
+      }
+      return { db: ok, accounts: accounts };
+    },
+    getAccount: async function (username) {
+      const row = await db.prepare(
+        "SELECT username, salt, hash, profile, updated_at, version FROM accounts WHERE username = ?1"
+      ).bind(username).first();
+      return norm(row);
+    },
+    insertAccount: async function (rec) {
+      const res = await db.prepare(
+        "INSERT OR IGNORE INTO accounts (username, salt, hash, profile, updated_at, version) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+      ).bind(rec.username, rec.salt, rec.hash, JSON.stringify(rec.profile || {}), rec.updated_at, rec.version).run();
+      return changes(res) > 0;
+    },
+    updateAccount: async function (rec) {
+      const res = await db.prepare(
+        "UPDATE accounts SET salt = ?2, hash = ?3, profile = ?4, updated_at = ?5, version = ?6 WHERE username = ?1 AND version < ?6"
+      ).bind(rec.username, rec.salt, rec.hash, JSON.stringify(rec.profile || {}), rec.updated_at, rec.version).run();
+      return changes(res) > 0;
+    },
+    forceUpdateAccount: async function (rec) {
+      const res = await db.prepare(
+        "UPDATE accounts SET salt = ?2, hash = ?3, profile = ?4, updated_at = ?5, version = ?6 WHERE username = ?1 AND version = ?6 AND updated_at < ?5"
+      ).bind(rec.username, rec.salt, rec.hash, JSON.stringify(rec.profile || {}), rec.updated_at, rec.version).run();
+      return changes(res) > 0;
+    },
+    insertEvent: async function (ev) {
+      const res = await db.prepare(
+        "INSERT OR IGNORE INTO sync_events (id, username, hash, ts, acks, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+      ).bind(ev.id, ev.username, ev.hash, ev.ts, ev.acks, ev.created_at).run();
+      return changes(res) > 0;
+    },
+    upsertSnapshot: async function (username, hash, data, ts) {
+      const res = await db.prepare(
+        "INSERT INTO sync_snapshots (username, hash, data, updated_at) VALUES (?1, ?2, ?3, ?4) " +
+        "ON CONFLICT(username) DO UPDATE SET hash=excluded.hash, data=excluded.data, updated_at=excluded.updated_at " +
+        "WHERE excluded.updated_at >= sync_snapshots.updated_at"
+      ).bind(username, hash, JSON.stringify(data), ts).run();
+      return changes(res) > 0;
+    },
+    getSnapshot: async function (username) {
+      const row = await db.prepare(
+        "SELECT hash, data, updated_at FROM sync_snapshots WHERE username = ?1"
+      ).bind(username).first();
+      if (!row) return null;
+      let data = null;
+      try { data = JSON.parse(row.data); } catch (e) { data = null; }
+      return { hash: row.hash, data: data, updated_at: Number(row.updated_at) };
+    },
+    listEvents: async function (username, limit) {
+      const res = await db.prepare(
+        "SELECT id, hash, ts, created_at FROM sync_events WHERE username = ?1 ORDER BY created_at DESC LIMIT ?2"
+      ).bind(username, limit).all();
+      return (res.results || []).map(function (row) {
+        return { eventId: row.id, hash: row.hash, ts: Number(row.ts || 0), created_at: Number(row.created_at) };
+      });
+    },
+  };
+}
+export async function onRequest(context) {
+  const request = context.request, env = context.env || {}, params = context.params || {};
+  const parts = Array.isArray(params.path) ? params.path : [params.path].filter(Boolean);
+  const ctx = { server: "B", store: d1Store(env.DB),
+                env: function (name) { return env[name] || null; } };
+  return handle(ctx, request, parts.join("/"));
 }
