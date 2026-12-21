@@ -1,11 +1,11 @@
 {
-  "version": "0.6.22",
-  "versionCode": 42,
+  "version": "0.6.23",
+  "versionCode": 69,
   "apk": "https://danzhao-beikao.pages.dev/app.apk",
   "apks": [
     "https://danzhao-beikao.pages.dev/app.apk"
   ],
-  "notes": "安装包大幅缩小，题库图片云端同步，修复重复提示。",
-  "sha256": "1d3099529b0507cebb2c46fbd05e8bae21031e740f574e4d861f6407c58e7b46",
-  "size": 340932
+  "notes": "新增难度筛选，简单题刷着更有动力；搜题、错题复习、试卷中断恢复；修复选项显示和题库同步问题。",
+  "sha256": "15c556668d907c097b96b3214c5fdc47edf49aa08bde6ca5e030a533812c27ee",
+  "size": 373700
 }
