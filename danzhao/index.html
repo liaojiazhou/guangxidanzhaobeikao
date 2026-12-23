@@ -8829,10 +8829,51 @@ function dzUpdateDataOk(data){
   return urls.length>0&&urls.every(dzUpdateUrlOk);
 }
 window.__dzUpdateUrlOk=dzUpdateUrlOk;window.__dzUpdateDataOk=dzUpdateDataOk;
+/* 网页版版本自检：旧页被浏览器/微信内置浏览器缓存时，页面本身不会自己变新。
+   加载时带时间戳 no-store 拉 version.json，远程 versionCode 更高就带防缓存参数
+   自动刷新一次；sessionStorage 记已刷过的版本，刷完仍是旧版只提示手动刷新，
+   绝不死循环。同版本/更低/拉不到一律不动。 */
+var dzWebCheckDone=false;
+function dzWebVersionSelfCheck(manual){
+  if(inApp||dzWebCheckDone)return Promise.resolve(false);
+  dzWebCheckDone=true;
+  var urls=["version.json","https://danzhao-beikao.pages.dev/version.json"];
+  var best=null,pending=urls.length;
+  return new Promise(function(resolve){
+    function done(){
+      if(best&&isNewerUpdate(best)){
+        var vc=parseInt(best.versionCode,10)||0,flag="";
+        try{flag=sessionStorage.getItem("dz_web_reload_vc")||"";}catch(e){}
+        if(flag!==String(vc)){
+          try{sessionStorage.setItem("dz_web_reload_vc",String(vc));}catch(e){}
+          var u=location.pathname+"?_dzv="+vc+"&t="+Date.now()+(location.hash||"");
+          location.replace(u);resolve(true);return;
+        }
+        toast("发现新版 "+best.version+"，请手动刷新页面更新");
+        resolve(true);return;
+      }
+      /* 已是最新版：清掉防缓存参数，保持地址干净 */
+      try{
+        if(/[?&]_dzv=/.test(location.search)&&window.history&&history.replaceState)
+          history.replaceState(null,"",location.pathname+(location.hash||""));
+      }catch(e){}
+      if(manual)toast("已是最新版 "+APP_VERSION);
+      resolve(false);
+    }
+    urls.forEach(function(base){
+      var url=base+"?t="+Date.now()+"&r="+Math.floor(Math.random()*1000000000);
+      fetchT(url,{cache:"no-store"},8000)
+      .then(function(r){if(!r.ok)throw new Error("http");return r.json();})
+      .then(function(data){if(data&&data.version&&isHigherUpdate(data,best))best=data;})
+      .catch(function(){})
+      .then(function(){if(--pending<=0)done();});
+    });
+  });
+}
+window.__dzWebVersionSelfCheck=dzWebVersionSelfCheck;
 function checkUpdate(manual){
   if(!inApp){
-    if(manual)toast("网页版打开就是最新版（当前 "+APP_VERSION+"），不用更新");
-    return Promise.resolve(false);
+    return dzWebVersionSelfCheck(manual);
   }
   if(updateChecking){
     if(manual)toast("正在检查更新，请稍等…");
