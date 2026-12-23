@@ -1,13 +1,13 @@
 {
-  "version": "0.6.23",
-  "versionCode": 69,
+  "version": "0.6.24",
+  "versionCode": 73,
   "apk": "https://danzhao-beikao.pages.dev/app.apk",
   "apks": [
     "https://danzhao-beikao.pages.dev/app.apk",
-    "https://cdn.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@5e5ac5c7efda88eef57199e3a756dfc60729b2bf/danzhao/app.apk",
-    "https://fastly.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@5e5ac5c7efda88eef57199e3a756dfc60729b2bf/danzhao/app.apk"
+    "https://cdn.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@f7cc9ca6283ed64d776e26eee143554bc0e41965/danzhao/app.apk",
+    "https://fastly.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@f7cc9ca6283ed64d776e26eee143554bc0e41965/danzhao/app.apk"
   ],
-  "notes": "新增难度筛选，简单题刷着更有动力；搜题、错题复习、试卷中断恢复；修复选项显示和题库同步问题。",
-  "sha256": "15c556668d907c097b96b3214c5fdc47edf49aa08bde6ca5e030a533812c27ee",
-  "size": 373700
+  "notes": "0.6.24 更新：全面排查修复。修复选项文字被改写、题数统计对不齐、排行榜数据为空、AI 打分提示词等问题；更新下载支持多线路自动切换，国内更稳定；导出备份不再包含登录信息，更安全；刷题性能优化，切换更流畅；题库更新至 3866 道，修正一道美术错题，补全综合大题解析。",
+  "sha256": "fc2135ecd4d3cf49afded1ebdfea8647d0aa6f179144a3fb265d6ab174ccafac",
+  "size": 377796
 }
