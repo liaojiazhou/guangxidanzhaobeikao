@@ -144,7 +144,7 @@ function makeFeaturesDbB(DB) {
     async refundDoubao(day, est) {
       await run("UPDATE ai_usage SET tokens=MAX(0,tokens-?2) WHERE day=?1 AND provider='doubao'", day, est);
     },
-    async getGradeCache(id) { return first("SELECT result FROM ai_grade_cache WHERE event_id=?1", id); },
+    async getGradeCache(id) { return first("SELECT result, username FROM ai_grade_cache WHERE event_id=?1", id); },
     async putGradeCache(id, username, provider, model, result, now) {
       await run(
         "INSERT OR IGNORE INTO ai_grade_cache(event_id,username,provider,model,result,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -180,7 +180,7 @@ const LB_SEP = "\u0001";
 const OWNER_HASH_FALLBACK = "f0e7f6b2e76198d434f5c2ac242292fdd54c828622070f5346d9d81af1df9305";
 
 const fClean = (v, max) => String(v?? "").replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
-const fCleanKeepSep = (v, max) => String(v?? "").replace(/[\u0000\u0002-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
+const fCleanKeepSep = (v, max) => String(v?? "").replace(/[<>\u0000\u0002-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
 const fIso = (ms) => new Date(Number(ms) || 0).toISOString();
 const fClampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) || 0)));
 const fValidDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ""));
@@ -200,6 +200,10 @@ const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(
 return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 function fReqIp(request, fallback) {
+// IP 仅作统计、不作鉴权。cf-connecting-ip 由 Cloudflare 写入、客户端伪造不了，优先取它：
+// B 台直连时客户端自带的 x-danzhao-client-ip 因此被忽略。C 台（Neon）无 cf 头，
+// 才用自家官网代理（features-c/sync-c）以 cf-connecting-ip 覆写转发的 x-danzhao-client-ip；
+// 绕过代理直连 Neon 域名伪造该头也只能污染自己的统计 IP，不影响鉴权与数据归属。
 const cands = [
 request.headers.get("cf-connecting-ip") || "",
 request.headers.get("x-danzhao-client-ip") || "",
@@ -260,7 +264,8 @@ const { body, error, status} = await fReadJson(request, 262144);
 if (error) return json({ ok: false, error}, status);
 const eventId = fEventId(body);
 if (!eventId) return json({ ok: false, error: "eventId-required"}, 400);
-if (await ctx.db.seenEvent(eventId))
+const lbEvKey = user.username + ":" + eventId;
+if (await ctx.db.seenEvent(lbEvKey))
 return json({ ok: true, server: ctx.server, duplicate: true, applied: 0});
 const rawRows = Array.isArray(body.rows)? body.rows.slice(0, 62): [body];
 const now = Date.now();
@@ -279,7 +284,7 @@ if (updated > now + 5 * 60 * 1000) updated = now;
 rows.push({ username, account, day, month: day.slice(0, 7), total, correct, updated_at: updated});
 }
 for (const row of rows) await ctx.db.upsertLeaderboard(row);
-await ctx.db.recordEvent(eventId, "leaderboard", user.username, now);
+await ctx.db.recordEvent(lbEvKey, "leaderboard", user.username, now);
 return json({ ok: true, server: ctx.server, duplicate: false, applied: rows.length});
 }
 
@@ -424,12 +429,12 @@ function fBuildPrompt(item) {
 const subs = Array.isArray(item && item.subs)? item.subs.slice(0, 8): [];
 if (!subs.length) throw new Error("no subs");
 const lines = subs.map((s, i) =>
-`${i + 1}.(${Number(s.points) || 0}分)${fClean(s.q, 240)}\n:${fClean(s.reference, 300)}\n` +
-`:${(Array.isArray(s.rubric)? s.rubric.slice(0, 6): []).map((x) => fClean(x, 60)).join("；")}\n` +
-`:${fClean(s.answer, 800) || "(没写)"}${s.sketch? "(附草图)": ""}`
+`${i + 1}.(${Number(s.points) || 0}分)${fClean(s.q, 240)}\n参考答案:${fClean(s.reference, 300)}\n` +
+`得分点:${(Array.isArray(s.rubric)? s.rubric.slice(0, 6): []).map((x) => fClean(x, 60)).join("；")}\n` +
+`学生答案:${fClean(s.answer, 800) || "(没写)"}${s.sketch? "(附草图)": ""}`
 ).join("\n");
 const prompt =
-`广西单招综合探究阅卷。严格逐小问只根据打分，和是标准答案、不是学生写的，绝不能当成学生答案。学生答案与题目无关、乱写、答非所问、没写，一律0分；只答到部分得分点按比例给分；意思对即给分不要求原文；0.5倍数不超满分。给分前先核对学生原文确实包含该得分点，核对不上不给。\n` +
+`广西单招综合探究阅卷。严格逐小问只根据学生答案打分，参考答案和得分点是标准答案、不是学生写的，绝不能当成学生答案。学生答案与题目无关、乱写、答非所问、没写，一律0分；只答到部分得分点按比例给分；意思对即给分不要求原文；0.5倍数不超满分。给分前先核对学生原文确实包含该得分点，核对不上不给。\n` +
 `题:${fClean(item.title, 100)}\n材料:${fClean(item.material, 900)}\n${lines}\n` +
 `只输出JSON:{"subs":[{"score":数字,"comment":"点评≤24字"}]}共${subs.length}项顺序一致。`;
 const sketches = subs.map((s) => String(s.sketch || ""))
@@ -488,7 +493,7 @@ if (!items.length) return json({ ok: false, error: "no-items"}, 400);
 const eventId = fEventId(body);
 if (eventId) {
 const cached = await ctx.db.getGradeCache(eventId);
-if (cached) {
+if (cached && cached.username === user.username) {
 const result = typeof cached.result === "string"? JSON.parse(cached.result): cached.result;
 return json({...result, server: ctx.server, duplicate: true});
 }
