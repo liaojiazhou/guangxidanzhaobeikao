@@ -3,7 +3,9 @@
   "versionCode": 69,
   "apk": "https://danzhao-beikao.pages.dev/app.apk",
   "apks": [
-    "https://danzhao-beikao.pages.dev/app.apk"
+    "https://danzhao-beikao.pages.dev/app.apk",
+    "https://cdn.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@5e5ac5c7efda88eef57199e3a756dfc60729b2bf/danzhao/app.apk",
+    "https://fastly.jsdelivr.net/gh/liaojiazhou/guangxidanzhaobeikao@5e5ac5c7efda88eef57199e3a756dfc60729b2bf/danzhao/app.apk"
   ],
   "notes": "新增难度筛选，简单题刷着更有动力；搜题、错题复习、试卷中断恢复；修复选项显示和题库同步问题。",
   "sha256": "15c556668d907c097b96b3214c5fdc47edf49aa08bde6ca5e030a533812c27ee",
