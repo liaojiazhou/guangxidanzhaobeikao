@@ -2,7 +2,8 @@
 // 路由：/api/features/{health,leaderboard,feedback,stats,stats/list,grade}
 // 本文件由 features-bc/build.mjs 生成（wrapper-b.js + adapter-b.js + features-core.js），勿手改。
 // 环境变量：SB_ANON_KEY（A 令牌兼容）、TOKEN_SECRET（自有令牌，与 sync 同一把，可选）、
-//   ADMIN_USERNAME_SHA256、DOUBAO_API_KEY / ZHIPU_API_KEY / BAILU_API_KEY（按需，密钥不进仓库）。
+//   ADMIN_USERNAME_SHA256（缺失回退客户端公开 OWNER_HASH）、豆包 DOUBAO_API_KEY || ARK_API_KEY /
+//   ZHIPU_API_KEY / BAILU_API_KEY（按需，密钥不进仓库）。
 const SUPABASE = "https://koxqndylpugndcpoebgr.supabase.co";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -166,13 +167,17 @@ function makeFeaturesDbB(DB) {
 // POST features/grade {ping,provider} 公开探测；{provider,items,eventId} 需登录打分
 // 去重：同一 eventId 在同一台只生效一次；B/C 双写用同一个 eventId，重复返回 duplicate:true 也算成功。
 // 身份：影子阶段借 A（Supabase）校验令牌，与 sync push/pull 相同；管理员靠环境变量
-// ADMIN_USERNAME_SHA256（管理员账号的 SHA-256 十六进制，不存明文、未配置则统计列表 503 关闭）。
-// AI 密钥只读环境变量 DOUBAO_API_KEY / ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
+// ADMIN_USERNAME_SHA256（管理员账号的 SHA-256 十六进制，不存明文）；环境变量缺失时回退到
+// 客户端已公开的 OWNER_HASH 常量（只是用户名哈希，鉴权仍靠登录令牌校验用户名哈希）。
+// AI 密钥只读环境变量：豆包 DOUBAO_API_KEY || ARK_API_KEY（Cloudflare 旧 grade.js 同口径，
+// Secret 名为 ARK_API_KEY），其余 ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
 
 const FEATURES = ["leaderboard", "feedback", "stats", "grade"];
 const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8-nvfp8"};
 const BAILU_MODELS = ["bailu-auto", "bailu-2.7-free", "bailu-2.8", "bailu-2.8-free", "bailu-2.8-lite", "bailu-2.8-nvfp8"];
 const LB_SEP = "\u0001";
+// 客户端 index.html 已公开的 OWNER_HASH（与 ip-stats 同值）；仅 ADMIN_USERNAME_SHA256 缺失时回退。
+const OWNER_HASH_FALLBACK = "f0e7f6b2e76198d434f5c2ac242292fdd54c828622070f5346d9d81af1df9305";
 
 const fClean = (v, max) => String(v?? "").replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
 const fCleanKeepSep = (v, max) => String(v?? "").replace(/[\u0000\u0002-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
@@ -219,8 +224,7 @@ const id = fClean(body && (body.eventId || body.client_id), 128);
 return /^[A-Za-z0-9_-]{8,128}$/.test(id)? id: "";
 }
 async function fRequireAdmin(ctx, request) {
-const want = String(ctx.getEnv("ADMIN_USERNAME_SHA256") || "").trim().toLowerCase();
-if (!want) return { error: json({ ok: false, error: "admin-not-configured"}, 503)};
+const want = String(ctx.getEnv("ADMIN_USERNAME_SHA256") || "").trim().toLowerCase() || OWNER_HASH_FALLBACK;
 const user = await ctx.verifyUser(request);
 if (!user) return { error: json({ ok: false, error: "unauthorized"}, 401)};
 if ((await fSha256(user.username))!== want)
@@ -469,7 +473,10 @@ async function fGradePost(ctx, request) {
 const { body, error, status} = await fReadJson(request, 12 * 1024 * 1024);
 if (error) return json({ ok: false, error}, status);
 const provider = ["doubao", "zhipu", "bailu"].includes(body.provider)? body.provider: "doubao";
-const key = String(ctx.getEnv(provider.toUpperCase() + "_API_KEY") || "").trim();
+const keyCandidates = provider === "doubao"
+? [ctx.getEnv("DOUBAO_API_KEY"), ctx.getEnv("ARK_API_KEY")]
+: [ctx.getEnv(provider.toUpperCase() + "_API_KEY")];
+const key = String(keyCandidates.find((v) => String(v || "").trim()) || "").trim();
 const model = fGradeModel(ctx, provider, body);
 if (body.ping)
 return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
