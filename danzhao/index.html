@@ -8842,6 +8842,21 @@ function dzWebVersionSelfCheck(manual){
   return new Promise(function(resolve){
     function done(){
       if(best&&isNewerUpdate(best)){
+        /* 答题保护：自检只在首次加载发起，但拉取期间用户可能已开始答题/做试卷，
+           或正在写开放题答案——此时绝不自动刷新，只提示用户自己点刷新。 */
+        var busy=false;
+        try{
+          ["quizPlay","examPlay"].forEach(function(id){
+            var el=document.getElementById(id);
+            if(el&&!el.classList.contains("hidden")&&el.offsetParent!==null)busy=true;
+          });
+          var ae=document.activeElement;
+          if(ae&&(ae.tagName==="TEXTAREA"||ae.tagName==="INPUT")&&String(ae.value||"").trim())busy=true;
+        }catch(e){}
+        if(busy){
+          toast("发现新版 "+best.version+"，答完后刷新页面即可更新");
+          resolve(true);return;
+        }
         var vc=parseInt(best.versionCode,10)||0,flag="";
         try{flag=sessionStorage.getItem("dz_web_reload_vc")||"";}catch(e){}
         if(flag!==String(vc)){
