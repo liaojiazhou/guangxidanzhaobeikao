@@ -10,8 +10,8 @@ workers_dev = true
 # 或 Pages 项目 danzhao-beikao -> Settings -> Bindings 里看 DB 绑的是哪个库。
 [[d1_databases]]
 binding = "DB"
-database_name = "在这里填官网同库的名字"
-database_id = "在这里填官网同库的 database_id（控制台 D1 详情页复制）"
+database_name = "danzhao-sync"
+database_id = "8b06e2fe-3c97-4f8a-a54e-46a35e8c8ff1"
 
 # 非密钥变量可放这里；密钥类（TOKEN_SECRET / REPLICATE_SECRET / SB_ANON_KEY /
 # ARK_API_KEY / DOUBAO_API_KEY / ZHIPU_API_KEY / BAILU_API_KEY）一律走 secret，不要写这里。
