@@ -109,7 +109,8 @@ export function mergeAccounts(stores) {
 export function mergeSnapshots(stores) {
   const rev = (r) => Number(r.data && r.data.rev) || 0;
   return mergeKind(stores,
-    (r) => r.username,
+    // __guest__ 是 B/C 保留名、admin/import 必拒，纳入合并会每轮报待补永不收敛；游客快照不互备
+    (r) => (r.username === "__guest__" ? null : r.username),
     (r) => [rev(r), toMs(r.updated_at), String(r.hash || "")],
     (cur, win) => rev(cur) === rev(win) && toMs(cur.updated_at) === toMs(win.updated_at) &&
       canonical(cur.data) === canonical(win.data));
@@ -120,7 +121,7 @@ export function mergeLeaderboard(stores) {
     (r) => [toMs(r.updated_at), Number(r.total) || 0, Number(r.correct) || 0, canonical(r)],
     (cur, win) => toMs(cur.updated_at) === toMs(win.updated_at) &&
       Number(cur.total) === Number(win.total) && Number(cur.correct) === Number(win.correct) &&
-      String(cur.account || "") === String(win.account || ""));
+      String(cur.account || "").slice(0, 64) === String(win.account || "").slice(0, 64));
 }
 export function mergeFeedback(stores) {
   return mergeKind(stores,
@@ -143,7 +144,9 @@ function mergeStats(stores, keyField) {
     (r) => r[keyField],
     (r) => [toMs(r.updated_at), Number(r.visits) || 0, canonical(r)],
     (cur, win) => toMs(cur.updated_at) === toMs(win.updated_at) &&
-      Number(cur.visits || 0) === Number(win.visits || 0) &&
+      // cur.visits=null 表示该台表里没有 visits 列（A user_ip 现状），存不进去，
+      // 不能因此每轮判定待补；等 A 补列后 visits 变数字、比较自动恢复
+      (cur.visits == null || Number(cur.visits || 0) === Number(win.visits || 0)) &&
       fields.every((f) => String(cur[f] ?? "") === String(win[f] ?? "")),
     (winner, per) => {
       let visits = Number(winner.visits) || 0, first = toMs(winner.first_seen);
@@ -269,18 +272,18 @@ function normalizeA({ accounts, progress, leaderboard, feedback, userIp, visitor
       const parts = String(r.username || "").split(LB_SEP);
       return {
         username: r.username, day: r.day, month: r.month || String(r.day || "").slice(0, 7),
-        account: parts.length >= 2 && parts[1] ? parts[1] : r.username,
+        account: (parts.length >= 2 && parts[1] ? parts[1] : r.username).slice(0, 64),
         total: Number(r.total) || 0, correct: Number(r.correct) || 0,
         updated_at: toMs(r.updated_at),
       };
     }),
     feedback: feedback.map((r) => ({ ...r, created_at: toMs(r.created_at) })),
     user_ip: userIp.map((r) => ({
-      ...r, visits: Number(r.visits) || 0,
+      ...r, visits: "visits" in r ? Number(r.visits) || 0 : null,
       first_seen: toMs(r.first_seen), updated_at: toMs(r.updated_at),
     })),
     visitor_ip: visitorIp.map((r) => ({
-      ...r, visits: Number(r.visits) || 0,
+      ...r, visits: "visits" in r ? Number(r.visits) || 0 : null,
       first_seen: toMs(r.first_seen), updated_at: toMs(r.updated_at),
     })),
   };
@@ -644,6 +647,19 @@ function selftest() {
   const second = mergeAccounts(stores);
   ok("合并幂等：补齐后再跑待补为零",
     second.needs.A.length === 0 && second.needs.B.length === 0 && second.needs.C.length === 0);
+  // 收敛回归：__guest__ 快照不互备、排行榜 account 截断等值、A 缺 visits 列不判定待补
+  m = mergeSnapshots({ A: [snap("__guest__", 1, 100, "g")], B: [], C: [] });
+  ok("__guest__ 快照不纳入互备", m.winners.size === 0 && m.needs.B.length === 0);
+  const longAcc = "img:" + "x".repeat(200);
+  m = mergeLeaderboard({
+    A: [{ username: "u\u0001" + longAcc, account: longAcc, day: "2026-12-24", total: 0, correct: 0, updated_at: 100 }],
+    B: [{ username: "u\u0001" + longAcc, account: longAcc.slice(0, 64), day: "2026-12-24", total: 0, correct: 0, updated_at: 100 }],
+    C: [{ username: "u\u0001" + longAcc, account: longAcc.slice(0, 64), day: "2026-12-24", total: 0, correct: 0, updated_at: 100 }],
+  });
+  ok("排行榜 account 截断后等值不待补", m.needs.A.length === 0 && m.needs.B.length === 0 && m.needs.C.length === 0);
+  const noVisits = ui("alice", null, 0, 200, "2.2.2.2");
+  m = mergeUserIp({ A: [noVisits], B: [ui("alice", 7, 10, 200, "2.2.2.2")], C: [ui("alice", 7, 10, 200, "2.2.2.2")] });
+  ok("A 缺 visits 列不判定待补、B/C 已齐不待补", m.needs.A.length === 0 && m.needs.B.length === 0 && m.needs.C.length === 0);
   console.log("\nselftest 全部通过（" + n + " 项）");
 }
 
