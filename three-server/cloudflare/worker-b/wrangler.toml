@@ -1,0 +1,20 @@
+# B 台第二入口 Worker 部署模板（wrangler deploy 用；控制台手动部署则不用本文件，见 README.md）
+# 密钥绝不写进本文件：用 wrangler secret put 或控制台 Variables and Secrets 填。
+name = "danzhao-b"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# D1 必须绑官网 Pages 现在用的同一个数据库，变量名必须是 DB（代码 env.DB）。
+# database_name / database_id 从控制台抄：Workers & Pages -> D1 -> 点开官网绑的那个库，
+# 或 Pages 项目 danzhao-beikao -> Settings -> Bindings 里看 DB 绑的是哪个库。
+[[d1_databases]]
+binding = "DB"
+database_name = "在这里填官网同库的名字"
+database_id = "在这里填官网同库的 database_id（控制台 D1 详情页复制）"
+
+# 非密钥变量可放这里；密钥类（TOKEN_SECRET / REPLICATE_SECRET / SB_ANON_KEY /
+# ARK_API_KEY / DOUBAO_API_KEY / ZHIPU_API_KEY / BAILU_API_KEY）一律走 secret，不要写这里。
+# [vars]
+# DOUBAO_DAILY_TOKEN_LIMIT = "245000"
+# DOUBAO_DAILY_CALL_LIMIT = "1000"
