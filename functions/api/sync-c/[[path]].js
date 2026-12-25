@@ -5,7 +5,7 @@ const UPSTREAM = "https://br-polished-flower-bisgovqi-sync.compute.c-5.ap-southe
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Replicate-Secret",
   "Access-Control-Expose-Headers": "*",
   "Access-Control-Max-Age": "86400",
 };
@@ -24,6 +24,8 @@ export async function onRequest(context) {
   if (auth) headers.set("Authorization", auth);
   const ct = request.headers.get("content-type");
   if (ct) headers.set("Content-Type", ct);
+  const rs = request.headers.get("x-replicate-secret"); // 互备 admin 接口经代理也要能带密钥
+  if (rs) headers.set("X-Replicate-Secret", rs);
 
   const init = { method: request.method, headers, redirect: "manual" };
   if (request.method !== "GET" && request.method !== "HEAD") {

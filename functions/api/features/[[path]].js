@@ -3,12 +3,12 @@
 // 本文件由 features-bc/build.mjs 生成（wrapper-b.js + adapter-b.js + features-core.js），勿手改。
 // 环境变量：SB_ANON_KEY（A 令牌兼容）、TOKEN_SECRET（自有令牌，与 sync 同一把，可选）、
 //   ADMIN_USERNAME_SHA256（缺失回退客户端公开 OWNER_HASH）、豆包 DOUBAO_API_KEY || ARK_API_KEY /
-//   ZHIPU_API_KEY / BAILU_API_KEY（按需，密钥不进仓库）。
+//   ZHIPU_API_KEY / BAILU_API_KEY（按需，密钥不进仓库）、REPLICATE_SECRET（互备 admin 接口，与 sync 同一把）。
 const SUPABASE = "https://koxqndylpugndcpoebgr.supabase.co";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Replicate-Secret",
   "Access-Control-Max-Age": "86400",
 };
 function json(obj, status) {
@@ -75,11 +75,12 @@ function makeFeaturesDbB(DB) {
       await run("INSERT OR IGNORE INTO feature_events(event_id,kind,actor,created_at) VALUES(?1,?2,?3,?4)", id, kind, actor, now);
     },
     async upsertLeaderboard(r) {
-      await run(
+      const res = await run(
         "INSERT INTO leaderboard(username,account,day,month,total,correct,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7) " +
         "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month,total=excluded.total,correct=excluded.correct,updated_at=excluded.updated_at " +
         "WHERE excluded.updated_at>leaderboard.updated_at OR (excluded.updated_at=leaderboard.updated_at AND excluded.total>=leaderboard.total)",
         r.username, r.account, r.day, r.month, r.total, r.correct, r.updated_at);
+      return !!(res && res.meta && res.meta.changes);
     },
     async listLeaderboard({ from, to, month, limit }) {
       if (month) return all(
@@ -111,7 +112,8 @@ function makeFeaturesDbB(DB) {
         "INSERT INTO user_ip(account,display_name,ip,region,isp,platform,device,app_version,visitor_hash,visits,first_seen,updated_at) " +
         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(account) DO UPDATE SET " +
         "display_name=excluded.display_name,ip=excluded.ip,region=excluded.region,isp=excluded.isp,platform=excluded.platform," +
-        "device=excluded.device,app_version=excluded.app_version,visitor_hash=excluded.visitor_hash,visits=excluded.visits,updated_at=excluded.updated_at",
+        "device=excluded.device,app_version=excluded.app_version,visitor_hash=excluded.visitor_hash,visits=excluded.visits," +
+        "first_seen=MIN(user_ip.first_seen,excluded.first_seen),updated_at=excluded.updated_at",
         r.account, r.display_name, r.ip, r.region, r.isp, r.platform, r.device, r.app_version,
         r.visitor_hash, r.visits, r.first_seen, r.updated_at);
     },
@@ -121,11 +123,31 @@ function makeFeaturesDbB(DB) {
         "INSERT INTO visitor_ip(visitor_hash,ip,region,isp,platform,device,app_version,visits,first_seen,updated_at) " +
         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(visitor_hash) DO UPDATE SET " +
         "ip=excluded.ip,region=excluded.region,isp=excluded.isp,platform=excluded.platform,device=excluded.device," +
-        "app_version=excluded.app_version,visits=excluded.visits,updated_at=excluded.updated_at",
+        "app_version=excluded.app_version,visits=excluded.visits," +
+        "first_seen=MIN(visitor_ip.first_seen,excluded.first_seen),updated_at=excluded.updated_at",
         r.visitor_hash, r.ip, r.region, r.isp, r.platform, r.device, r.app_version,
         r.visits, r.first_seen, r.updated_at);
     },
     async listUserIp(limit) { return all("SELECT * FROM user_ip ORDER BY updated_at DESC LIMIT ?1", limit); },
+    // 互备导出（keyset 分页升序）与反馈状态推进
+    async exportLeaderboard(cu, cd, limit) {
+      return all("SELECT username,account,day,month,total,correct,updated_at FROM leaderboard " +
+        "WHERE (username,day)>(?1,?2) ORDER BY username,day LIMIT ?3", cu, cd, limit);
+    },
+    async exportFeedback(cm, cid, limit) {
+      return all("SELECT * FROM feedback WHERE (created_at,client_id)>(?1,?2) " +
+        "ORDER BY created_at,client_id LIMIT ?3", cm, cid, limit);
+    },
+    async exportUserIp(cursor, limit) {
+      return all("SELECT * FROM user_ip WHERE account>?1 ORDER BY account LIMIT ?2", cursor, limit);
+    },
+    async exportVisitorIp(cursor, limit) {
+      return all("SELECT * FROM visitor_ip WHERE visitor_hash>?1 ORDER BY visitor_hash LIMIT ?2", cursor, limit);
+    },
+    async getFeedbackFull(id) { return first("SELECT * FROM feedback WHERE client_id=?1", id); },
+    async setFeedbackStatus(id, status) {
+      await run("UPDATE feedback SET status=?2 WHERE client_id=?1", id, status);
+    },
     async listVisitorIp(limit) { return all("SELECT * FROM visitor_ip ORDER BY updated_at DESC LIMIT ?1", limit); },
     async reserveDoubao(day, est, limit, cap) {
       // 与现有 /api/grade 共用 ai_usage 同一计数；表不存在时先建（与旧接口一致）
@@ -165,6 +187,9 @@ function makeFeaturesDbB(DB) {
 // POST features/stats {action:heartbeat|report|guest_report, eventId, visitor_id,...}
 // GET|POST features/stats/list 管理员：{rows,guests,feedback,online}（形状同 A 的 ip-stats list）
 // POST features/grade {ping,provider} 公开探测；{provider,items,eventId} 需登录打分
+// GET features/admin/export?kind=leaderboard|feedback|user_ip|visitor_ip&cursor=&limit= 互备导出
+// POST features/admin/import {leaderboard,feedback,user_ip,visitor_ip} 互备幂等导入
+//   admin 两接口只认 X-Replicate-Secret（或 Bearer 同值），环境变量 REPLICATE_SECRET 缺失时 503 关闭。
 // 去重：同一 eventId 在同一台只生效一次；B/C 双写用同一个 eventId，重复返回 duplicate:true 也算成功。
 // 身份：影子阶段借 A（Supabase）校验令牌，与 sync push/pull 相同；管理员靠环境变量
 // ADMIN_USERNAME_SHA256（管理员账号的 SHA-256 十六进制，不存明文）；环境变量缺失时回退到
@@ -235,6 +260,46 @@ if ((await fSha256(user.username))!== want)
 return { error: json({ ok: false, error: "admin-only"}, 403)};
 return { user};
 }
+
+function fTimingSafeEqual(a, b) {
+const x = new TextEncoder().encode(String(a)), y = new TextEncoder().encode(String(b));
+let diff = x.length ^ y.length;
+const n = Math.max(x.length, y.length);
+for (let i = 0; i < n; i++) diff |= (x[i % x.length] || 0) ^ (y[i % y.length] || 0);
+return diff === 0;
+}
+// 互备管理员门：与 sync replicate 同一把 REPLICATE_SECRET，fail-closed，客户端永不持有。
+function fRequireReplicate(ctx, request) {
+const secret = String(ctx.getEnv("REPLICATE_SECRET") || "");
+if (!secret) return json({ ok: false, error: "replicate-disabled"}, 503);
+const given = request.headers.get("X-Replicate-Secret") ||
+(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+if (!given || !fTimingSafeEqual(given, secret))
+return json({ ok: false, error: "unauthorized"}, 401);
+return null;
+}
+// 导出分页游标：base64url(JSON 数组)，对 username 里的分隔符/中文安全，调用方只原样回传。
+function fCursorEncode(parts) {
+const bytes = new TextEncoder().encode(JSON.stringify(parts));
+let bin = "";
+for (const b of bytes) bin += String.fromCharCode(b);
+return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function fCursorDecode(cursor) {
+try {
+const b64 = String(cursor || "").replace(/-/g, "+").replace(/_/g, "/");
+const bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+const v = JSON.parse(new TextDecoder().decode(bytes));
+return Array.isArray(v) ? v : [];
+} catch (e) { return []; }
+}
+const fMs = (v, fallback) => {
+const n = Number(v);
+if (n > 0) return Math.floor(n);
+const t = Date.parse(String(v || ""));
+return isFinite(t) && t > 0 ? t : (fallback || 0);
+};
 
 // ---------- 排行榜 ----------
 async function fLeaderboardGet(ctx, request) {
@@ -545,12 +610,146 @@ try { await ctx.db.putGradeCache(eventId, user.username, provider, model, result
 return json(result);
 }
 
+// ---------- 互备导出 / 导入（管理员，REPLICATE_SECRET）----------
+// 导出 keyset 分页（升序）：leaderboard (username,day)、feedback (created_at,client_id)、
+// user_ip (account)、visitor_ip (visitor_hash)；nextCursor=null 表示取完。时间统一毫秒。
+const F_EXPORT_KINDS = ["leaderboard", "feedback", "user_ip", "visitor_ip"];
+async function fAdminExport(ctx, request) {
+const denied = fRequireReplicate(ctx, request);
+if (denied) return denied;
+const q = new URL(request.url).searchParams;
+const kind = F_EXPORT_KINDS.includes(q.get("kind")) ? q.get("kind") : "leaderboard";
+const limit = fClampInt(q.get("limit") || 500, 1, 1000);
+const cur = fCursorDecode(q.get("cursor"));
+let rows = [], keyOf = null;
+if (kind === "leaderboard") {
+rows = await ctx.db.exportLeaderboard(String(cur[0] || ""), String(cur[1] || ""), limit + 1);
+keyOf = (r) => [r.username, r.day];
+rows = rows.map((r) => ({ username: r.username, account: r.account, day: r.day, month: r.month,
+total: Number(r.total) || 0, correct: Number(r.correct) || 0, updated_at: Number(r.updated_at) || 0 }));
+} else if (kind === "feedback") {
+rows = await ctx.db.exportFeedback(Number(cur[0]) || 0, String(cur[1] || ""), limit + 1);
+keyOf = (r) => [Number(r.created_at) || 0, r.client_id];
+rows = rows.map((r) => ({ client_id: r.client_id, category: r.category, content: r.content,
+contact: r.contact, account: r.account, display_name: r.display_name, visitor_hash: r.visitor_hash,
+platform: r.platform, app_version: r.app_version, ip: r.ip, region: r.region, status: r.status,
+created_at: Number(r.created_at) || 0 }));
+} else if (kind === "user_ip") {
+rows = await ctx.db.exportUserIp(String(cur[0] || ""), limit + 1);
+keyOf = (r) => [r.account];
+rows = rows.map((r) => ({ account: r.account, display_name: r.display_name, ip: r.ip, region: r.region,
+isp: r.isp, platform: r.platform, device: r.device, app_version: r.app_version,
+visitor_hash: r.visitor_hash, visits: Number(r.visits) || 0,
+first_seen: Number(r.first_seen) || 0, updated_at: Number(r.updated_at) || 0 }));
+} else {
+rows = await ctx.db.exportVisitorIp(String(cur[0] || ""), limit + 1);
+keyOf = (r) => [r.visitor_hash];
+rows = rows.map((r) => ({ visitor_hash: r.visitor_hash, ip: r.ip, region: r.region, isp: r.isp,
+platform: r.platform, device: r.device, app_version: r.app_version, visits: Number(r.visits) || 0,
+first_seen: Number(r.first_seen) || 0, updated_at: Number(r.updated_at) || 0 }));
+}
+const page = rows.slice(0, limit);
+return json({ ok: true, server: ctx.server, kind, rows: page,
+nextCursor: rows.length > limit && page.length ? fCursorEncode(keyOf(page[page.length - 1])) : null });
+}
+const F_STATUS_RANK = { new: 0, read: 1, seen: 1, done: 2, resolved: 2, closed: 2 };
+// 导入幂等：排行榜走原条件 upsert（updated_at 大、或同时间 total 不小才覆盖）；
+// 反馈按 client_id 只插缺失、status 只进不退；统计按 updated_at 只进不退（同时间允许覆盖，
+// 互备脚本已用确定性规则选出赢家），visits/first_seen 由脚本合并为 max/min 后整行写入。
+async function fAdminImport(ctx, request) {
+const denied = fRequireReplicate(ctx, request);
+if (denied) return denied;
+const { body, error, status } = await fReadJson(request, 4 * 1024 * 1024);
+if (error) return json({ ok: false, error }, status);
+const out = {};
+for (const k of F_EXPORT_KINDS) out[k] = { applied: 0, deduped: 0, stale: 0, rejected: 0 };
+const now = Date.now();
+const lbRows = Array.isArray(body.leaderboard) ? body.leaderboard.slice(0, 1000) : [];
+for (const r of lbRows) {
+const username = fCleanKeepSep(r && r.username, 2400);
+const day = String((r && r.day) || "");
+if (!username || !fValidDay(day)) { out.leaderboard.rejected++; continue; }
+const parts = username.split(LB_SEP);
+const account = fClean(r.account, 64) || (parts.length >= 2 && parts[1] ? parts[1] : username);
+const total = fClampInt(r.total, 0, 100000);
+const applied = await ctx.db.upsertLeaderboard({ username, account, day, month: day.slice(0, 7),
+total, correct: Math.min(total, fClampInt(r.correct, 0, 100000)),
+updated_at: Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000) });
+if (applied) out.leaderboard.applied++; else out.leaderboard.stale++;
+}
+const fbRows = Array.isArray(body.feedback) ? body.feedback.slice(0, 500) : [];
+for (const r of fbRows) {
+const clientId = fClean(r && r.client_id, 128);
+const content = fClean(r && r.content, 1000);
+if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientId) || content.length < 2) { out.feedback.rejected++; continue; }
+const statusIn = fClean(r.status, 20) || "new";
+const existing = await ctx.db.getFeedbackFull(clientId);
+if (existing) {
+if ((F_STATUS_RANK[statusIn] || 0) > (F_STATUS_RANK[existing.status] || 0)) {
+await ctx.db.setFeedbackStatus(clientId, statusIn);
+out.feedback.applied++;
+} else out.feedback.deduped++;
+continue;
+}
+const inserted = await ctx.db.insertFeedback({ client_id: clientId,
+category: ["问题", "建议", "题目错误", "其他"].includes(r.category) ? r.category : "问题",
+content, contact: fClean(r.contact, 50), account: fClean(r.account, 64),
+display_name: fClean(r.display_name, 40), visitor_hash: fClean(r.visitor_hash, 128),
+platform: r.platform === "app" ? "app" : "web", app_version: fClean(r.app_version, 20),
+ip: fClean(r.ip, 45), region: fClean(r.region, 80), status: statusIn,
+created_at: fMs(r.created_at_ms || r.created_at, now) });
+if (inserted) out.feedback.applied++; else out.feedback.deduped++;
+}
+const uiRows = Array.isArray(body.user_ip) ? body.user_ip.slice(0, 500) : [];
+for (const r of uiRows) {
+const account = fClean(r && r.account, 64);
+if (!account) { out.user_ip.rejected++; continue; }
+const updated = Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000);
+const existing = await ctx.db.getUserIp(account);
+if (existing && Number(existing.updated_at) > updated) { out.user_ip.stale++; continue; }
+const uiRow = { account, display_name: fClean(r.display_name, 40) || account,
+ip: fClean(r.ip, 45), region: fClean(r.region, 80), isp: fClean(r.isp, 80),
+platform: r.platform === "app" ? "app" : "web", device: fClean(r.device, 120),
+app_version: fClean(r.app_version, 20), visitor_hash: fClean(r.visitor_hash, 128),
+visits: fClampInt(r.visits, 0, 1000000),
+first_seen: fMs(r.first_seen_ms || r.first_seen, updated), updated_at: updated };
+if (existing && Number(existing.updated_at) === updated &&
+["display_name","ip","region","isp","platform","device","app_version","visitor_hash"]
+.every((k) => String(existing[k] || "") === String(uiRow[k] || "")) &&
+Number(existing.visits) === uiRow.visits) { out.user_ip.deduped++; continue; }
+await ctx.db.upsertUserIp(uiRow);
+out.user_ip.applied++;
+}
+const viRows = Array.isArray(body.visitor_ip) ? body.visitor_ip.slice(0, 500) : [];
+for (const r of viRows) {
+const hash = fClean(r && r.visitor_hash, 128);
+if (!/^[A-Za-z0-9_-]{16,128}$/.test(hash)) { out.visitor_ip.rejected++; continue; }
+const updated = Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000);
+const existing = await ctx.db.getVisitorIp(hash);
+if (existing && Number(existing.updated_at) > updated) { out.visitor_ip.stale++; continue; }
+const viRow = { visitor_hash: hash, ip: fClean(r.ip, 45),
+region: fClean(r.region, 80), isp: fClean(r.isp, 80),
+platform: r.platform === "app" ? "app" : "web", device: fClean(r.device, 120),
+app_version: fClean(r.app_version, 20), visits: fClampInt(r.visits, 0, 1000000),
+first_seen: fMs(r.first_seen_ms || r.first_seen, updated), updated_at: updated };
+if (existing && Number(existing.updated_at) === updated &&
+["ip","region","isp","platform","device","app_version"]
+.every((k) => String(existing[k] || "") === String(viRow[k] || "")) &&
+Number(existing.visits) === viRow.visits) { out.visitor_ip.deduped++; continue; }
+await ctx.db.upsertVisitorIp(viRow);
+out.visitor_ip.applied++;
+}
+return json({ ok: true, server: ctx.server,
+applied: F_EXPORT_KINDS.reduce((a, k) => a + out[k].applied, 0), ...out });
+}
+
 async function handleFeatures(ctx, request, route) {
 try {
 if (route === "features/health" && request.method === "GET") {
 let db = false;
 try { db = await ctx.db.ping();} catch (e) { db = false;}
-return json({ ok: true, server: ctx.server, db, features: FEATURES});
+return json({ ok: true, server: ctx.server, db, features: FEATURES,
+admin: !!String(ctx.getEnv("REPLICATE_SECRET") || "")});
 }
 if (route === "features/leaderboard" && request.method === "GET") return await fLeaderboardGet(ctx, request);
 if (route === "features/leaderboard" && request.method === "POST") return await fLeaderboardPost(ctx, request);
@@ -565,6 +764,8 @@ if (route === "features/stats" && request.method === "POST") return await fStats
 if (route === "features/stats/list" && (request.method === "GET" || request.method === "POST"))
 return await fStatsList(ctx, request);
 if (route === "features/grade" && request.method === "POST") return await fGradePost(ctx, request);
+if (route === "features/admin/export" && request.method === "GET") return await fAdminExport(ctx, request);
+if (route === "features/admin/import" && request.method === "POST") return await fAdminImport(ctx, request);
 return json({ ok: false, error: "not-found"}, 404);
 } catch (e) {
 return json({ ok: false, error: "features-failed", detail: fClean(e && e.message, 160), server: ctx.server}, 500);

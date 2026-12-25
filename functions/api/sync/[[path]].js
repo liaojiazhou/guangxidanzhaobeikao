@@ -1,6 +1,7 @@
 
 const SUPABASE = "https://koxqndylpugndcpoebgr.supabase.co";
 const MAX_PUSH_BYTES = 2 * 1024 * 1024;
+const MAX_ADMIN_BYTES = 8 * 1024 * 1024; // 互备批量导入（多账号/多快照）
 const MAX_AUTH_BYTES = 64 * 1024;
 const MAX_PROFILE_BYTES = 16 * 1024;
 const PBKDF2_ITERATIONS = 100000; // Cloudflare WebCrypto 上限即 100000，三台统一此值
@@ -377,44 +378,116 @@ async function handleChangePassword(ctx, request) {
 
 // 服务端间/管理员复制：可覆盖凭据，必须带 REPLICATE_SECRET（环境变量），没配则关闭（fail-closed）。
 // 客户端绝不能持有这把密钥；客户端三写走 register/change-password，见 PROTOCOL.md。
-async function handleReplicate(ctx, request) {
+// 互备任务（tools/mutual-backup.mjs）另用同密钥的 admin/export|import 批量对账三台。
+function requireReplicate(ctx, request) {
   const secret = ctx.env("REPLICATE_SECRET");
   if (!secret) return json({ ok: false, error: "replicate-disabled" }, 503);
   const given = request.headers.get("X-Replicate-Secret") ||
     (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!given || !timingSafeEqual(given, secret)) return json({ ok: false, error: "unauthorized" }, 401);
-  const r = await readJson(request, MAX_AUTH_BYTES);
-  if (r.error) return json({ ok: false, error: r.error }, r.status);
-  const body = r.body || {};
-  const username = normUsername(body.username);
-  if (!username || !validSalt(body.salt) || !parseHash(body.hash))
-    return json({ ok: false, error: "bad-record" }, 400);
-  const profile = cleanProfile(body.profile);
-  if (profile === null) return json({ ok: false, error: "bad-profile" }, 400);
-  const rec = { username: username, salt: body.salt, hash: body.hash, profile: profile,
-                updated_at: clampTs(body.updated_at || body.ts), version: validVersion(body.version, 1) };
-  const cur = await ctx.store.getAccount(username);
+  return null;
+}
+// 应用一条账号复制记录：不存在则插入；version 大覆盖；同 version 且 updated_at 更新且内容不同覆盖。
+// 返回 {applied, deduped, stale, cur}，replicate 与 admin/import 共用，保证幂等口径一致。
+async function applyAccountRecord(ctx, rec) {
+  const cur = await ctx.store.getAccount(rec.username);
   if (!cur) {
-    if (await ctx.store.insertAccount(rec))
-      return json({ ok: true, server: ctx.server, applied: true, deduped: false,
-                    ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }, 201);
+    if (await ctx.store.insertAccount(rec)) return { applied: true, created: true, deduped: false, stale: false, cur: rec };
   } else if (rec.version > cur.version ||
              (rec.version === cur.version && rec.updated_at > cur.updated_at &&
-              (rec.hash !== cur.hash || canonical(rec.profile) !== canonical(cur.profile || {})))) {
-    // 同版本同时间戳的等值更新走 updateAccount 的 version< 条件会失败，单独处理：
-    if (rec.version === cur.version) rec.version = cur.version; // 保持版本，仅内容更新需强制写
+              (rec.hash !== cur.hash || rec.salt !== cur.salt ||
+               canonical(rec.profile) !== canonical(cur.profile || {})))) {
     const applied = rec.version > cur.version
       ? await ctx.store.updateAccount(rec)
       : await ctx.store.forceUpdateAccount(rec);
-    if (applied)
-      return json({ ok: true, server: ctx.server, applied: true, deduped: false,
-                    ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) });
+    if (applied) return { applied: true, deduped: false, stale: false, cur: rec };
   }
-  const now = (await ctx.store.getAccount(username)) || cur || rec;
-  const identical = now.salt === rec.salt && now.hash === rec.hash && now.version >= rec.version;
-  return json({ ok: true, server: ctx.server, applied: false, deduped: identical, stale: !identical,
-                version: now.version, updated_at: now.updated_at,
-                ack: await accountAck(ctx, now, body.eventId, { applied: false, deduped: identical, stale: !identical }) });
+  const now = (await ctx.store.getAccount(rec.username)) || cur || rec;
+  const identical = now.salt === rec.salt && now.hash === rec.hash && now.version >= rec.version &&
+    canonical(now.profile || {}) === canonical(rec.profile || {});
+  return { applied: false, deduped: identical, stale: !identical, cur: now };
+}
+function accountRecordFrom(body) {
+  const username = normUsername(body && body.username);
+  if (!username || !validSalt(body.salt) || !parseHash(body.hash)) return null;
+  const profile = cleanProfile(body.profile);
+  if (profile === null) return null;
+  return { username: username, salt: body.salt, hash: body.hash, profile: profile,
+           updated_at: clampTs(body.updated_at || body.ts), version: validVersion(body.version, 1) };
+}
+async function handleReplicate(ctx, request) {
+  const denied = requireReplicate(ctx, request);
+  if (denied) return denied;
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const rec = accountRecordFrom(body);
+  if (!rec) return json({ ok: false, error: "bad-record" }, 400);
+  const res = await applyAccountRecord(ctx, rec);
+  return json({ ok: true, server: ctx.server, applied: res.applied, deduped: res.deduped,
+                stale: res.stale, version: res.cur.version, updated_at: res.cur.updated_at,
+                ack: await accountAck(ctx, res.cur, body.eventId,
+                  { applied: res.applied, deduped: res.deduped, stale: res.stale }) },
+              res.created ? 201 : 200);
+}
+
+// 管理员导出（互备拉取）：GET admin/export?kind=accounts|snapshots&cursor=<last username>&limit=
+// keyset 分页按 username 升序；nextCursor 为 null 表示取完。账号行含盐/哈希，只给持密钥的互备脚本。
+async function handleAdminExport(ctx, request) {
+  const denied = requireReplicate(ctx, request);
+  if (denied) return denied;
+  const q = new URL(request.url).searchParams;
+  const kind = q.get("kind") === "snapshots" ? "snapshots" : "accounts";
+  const cursor = String(q.get("cursor") || "").slice(0, 64);
+  const cap = kind === "snapshots" ? 50 : 200;
+  let limit = Math.floor(Number(q.get("limit")) || cap);
+  limit = Math.max(1, Math.min(cap, limit));
+  const rows = kind === "snapshots"
+    ? await ctx.store.listSnapshots(cursor, limit + 1)
+    : await ctx.store.listAccounts(cursor, limit + 1);
+  const page = rows.slice(0, limit);
+  return json({ ok: true, server: ctx.server, kind: kind, rows: page,
+                nextCursor: rows.length > limit && page.length ? page[page.length - 1].username : null });
+}
+// 管理员导入（互备回写）：POST admin/import {accounts:[...], snapshots:[{username,hash,data,updated_at}]}
+// 幂等 upsert：账号同 replicate 规则；快照按 updated_at 只进不退，同时间戳以 hash 字典序大者为准
+// （互备脚本合并时同一规则，保证三台收敛到同一份）。单条坏数据计入 rejected，不拖垮整批。
+async function handleAdminImport(ctx, request) {
+  const denied = requireReplicate(ctx, request);
+  if (denied) return denied;
+  const r = await readJson(request, MAX_ADMIN_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const body = r.body || {};
+  const accounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 200) : [];
+  const snapshots = Array.isArray(body.snapshots) ? body.snapshots.slice(0, 50) : [];
+  const out = { accounts: { applied: 0, deduped: 0, stale: 0, rejected: 0 },
+                snapshots: { applied: 0, deduped: 0, stale: 0, rejected: 0 } };
+  for (const item of accounts) {
+    const rec = accountRecordFrom(item || {});
+    if (!rec) { out.accounts.rejected++; continue; }
+    const res = await applyAccountRecord(ctx, rec);
+    if (res.applied) out.accounts.applied++;
+    else if (res.deduped) out.accounts.deduped++;
+    else out.accounts.stale++;
+  }
+  for (const item of snapshots) {
+    const username = normUsername(item && item.username);
+    if (!username || typeof item.hash !== "string" || !item.hash ||
+        !item.data || typeof item.data !== "object" || Array.isArray(item.data) ||
+        JSON.stringify(item.data).length > MAX_PUSH_BYTES) { out.snapshots.rejected++; continue; }
+    const ts = clampTs(item.updated_at || item.ts);
+    const cur = await ctx.store.getSnapshot(username);
+    if (cur && (cur.updated_at > ts ||
+        (cur.updated_at === ts && String(cur.hash) >= item.hash))) {
+      if (cur.updated_at === ts && cur.hash === item.hash) out.snapshots.deduped++;
+      else out.snapshots.stale++;
+      continue;
+    }
+    if (await ctx.store.upsertSnapshot(username, item.hash, item.data, ts)) out.snapshots.applied++;
+    else out.snapshots.stale++;
+  }
+  return json({ ok: true, server: ctx.server, applied: out.accounts.applied + out.snapshots.applied,
+                accounts: out.accounts, snapshots: out.snapshots });
 }
 
 async function handleProfile(ctx, request) {
@@ -500,7 +573,8 @@ async function handle(ctx, request, route) {
       const h = await ctx.store.health();
       return json({ ok: true, server: ctx.server, db: h.db, protocol: 2,
         auth: { ownAccounts: h.accounts, token: !!ctx.env("TOKEN_SECRET"),
-                aToken: !!ctx.env("SB_ANON_KEY"), replicate: !!ctx.env("REPLICATE_SECRET") } });
+                aToken: !!ctx.env("SB_ANON_KEY"), replicate: !!ctx.env("REPLICATE_SECRET"),
+                admin: !!ctx.env("REPLICATE_SECRET") } });
     }
     if (!ctx.store.ready()) return json({ ok: false, error: "db-not-bound" }, 503);
     if (route === "register" && request.method === "POST") return await handleRegister(ctx, request);
@@ -508,6 +582,8 @@ async function handle(ctx, request, route) {
     if (route === "salt" && request.method === "POST") return await handleSalt(ctx, request);
     if (route === "change-password" && request.method === "POST") return await handleChangePassword(ctx, request);
     if (route === "replicate" && request.method === "POST") return await handleReplicate(ctx, request);
+    if (route === "admin/export" && request.method === "GET") return await handleAdminExport(ctx, request);
+    if (route === "admin/import" && request.method === "POST") return await handleAdminImport(ctx, request);
     if (route === "profile" && request.method === "POST") return await handleProfile(ctx, request);
     if (route === "account" && request.method === "GET") return await handleAccount(ctx, request);
     if (route === "push" && request.method === "POST") return await handlePush(ctx, request);
@@ -525,7 +601,7 @@ async function handle(ctx, request, route) {
 
 
 // 服务器 B：Cloudflare Pages Function + D1（独立数据库）
-// 路由：/api/sync/health|register|login|salt|change-password|replicate|profile|account|push|pull|events
+// 路由：/api/sync/health|register|login|salt|change-password|replicate|admin/export|admin/import|profile|account|push|pull|events
 // 部署前提：Pages 绑定 D1（变量名 DB）并执行 d1-schema.sql（新库）或 d1-migration-v2.sql（旧库升级）；
 // 环境变量：TOKEN_SECRET（B/C 同一把，令牌互通）、REPLICATE_SECRET（可选）、SB_ANON_KEY（A 令牌兼容）。
 // 本文件由 three-server/tools/gen-servers.mjs 生成，改逻辑改生成器后重跑，勿手改本文件。
@@ -597,6 +673,22 @@ function d1Store(db) {
       let data = null;
       try { data = JSON.parse(row.data); } catch (e) { data = null; }
       return { hash: row.hash, data: data, updated_at: Number(row.updated_at) };
+    },
+    listAccounts: async function (cursor, limit) {
+      const res = await db.prepare(
+        "SELECT username, salt, hash, profile, updated_at, version FROM accounts WHERE username > ?1 ORDER BY username LIMIT ?2"
+      ).bind(cursor || "", limit).all();
+      return (res.results || []).map(norm);
+    },
+    listSnapshots: async function (cursor, limit) {
+      const res = await db.prepare(
+        "SELECT username, hash, data, updated_at FROM sync_snapshots WHERE username > ?1 ORDER BY username LIMIT ?2"
+      ).bind(cursor || "", limit).all();
+      return (res.results || []).map(function (row) {
+        let data = null;
+        try { data = JSON.parse(row.data); } catch (e) { data = null; }
+        return { username: row.username, hash: row.hash, data: data, updated_at: Number(row.updated_at) };
+      });
     },
     listEvents: async function (username, limit) {
       const res = await db.prepare(

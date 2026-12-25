@@ -5,7 +5,7 @@
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Replicate-Secret",
   "Access-Control-Expose-Headers": "*",
   "Access-Control-Max-Age": "86400",
 };
@@ -26,6 +26,8 @@ export async function onRequest(context) {
   if (auth) headers.set("Authorization", auth);
   const ct = request.headers.get("content-type");
   if (ct) headers.set("Content-Type", ct);
+  const rs = request.headers.get("x-replicate-secret"); // 互备 admin 接口经代理也要能带密钥
+  if (rs) headers.set("X-Replicate-Secret", rs);
   // 统计上报要真实 IP（仅统计用，不作鉴权依据）
   const cip = request.headers.get("cf-connecting-ip");
   if (cip) headers.set("x-danzhao-client-ip", cip);
