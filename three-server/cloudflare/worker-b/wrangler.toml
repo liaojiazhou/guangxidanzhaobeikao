@@ -11,7 +11,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "danzhao-sync"
-database_id = "8b06e2fe-3c97-4f8a-a54e-46a35e8c8ff1"
+database_id = "41e282d3-6283-4b2a-bf79-7481ea565b79"
 
 # 非密钥变量可放这里；密钥类（TOKEN_SECRET / REPLICATE_SECRET / SB_ANON_KEY /
 # ARK_API_KEY / DOUBAO_API_KEY / ZHIPU_API_KEY / BAILU_API_KEY）一律走 secret，不要写这里。
