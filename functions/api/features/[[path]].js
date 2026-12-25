@@ -524,11 +524,14 @@ let data;
 try {
 const r = await ctx.fetchImpl(urls[provider], {
 method: "POST", signal: ctrl.signal,
-headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`},
+// 显式 UA：白鹿上游在 Cloudflare 后，Neon/Node 默认签名会被 1010 拦截（403）；
+// B（Workers）默认签名能过，统一带服务端 UA 两台一致。
+headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+"User-Agent": "danzhao-beikao-server/1.0 (Node.js)"},
 body: JSON.stringify(payload),
 });
 data = await r.json().catch(() => null);
-if (!r.ok) throw new Error(`ai http ${r.status} ${fClean(data && data.error && (data.error.code || data.error.type), 60)}`.trim());
+if (!r.ok) throw new Error(`ai http ${r.status} ${fClean(data && data.error && (data.error.code || data.error.type), 60)} ${fClean(data && data.error && data.error.message, 120)}`.trim());
 } finally { clearTimeout(timer);}
 const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
 if (!text) throw new Error("ai empty");

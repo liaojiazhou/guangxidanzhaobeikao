@@ -20,7 +20,10 @@ export default {
     if (request.method === 'OPTIONS' && prefix !== '/b') {
       return new Response(null, { status: 204, headers: CORS });
     }
-    const rest = url.pathname.slice(prefix.length) || '/';
+    let rest = url.pathname.slice(prefix.length) || '/';
+    // Pages 把 /index.html 308 跳到 /，经代理相对 Location 会跳出 /b 前缀落到 proxy2 首页；
+    // /b/index.html 直接映射上游根，返回首页内容本身。
+    if (prefix === '/b' && rest === '/index.html') rest = '/';
     const target = upstream + rest + url.search;
     const headers = new Headers(request.headers);
     headers.delete('host');
@@ -32,6 +35,7 @@ export default {
     out.delete('content-encoding');
     const loc = out.get('location');
     if (loc && loc.startsWith(upstream)) out.set('location', prefix + loc.slice(upstream.length));
+    else if (loc && loc.startsWith('/') && !loc.startsWith('//')) out.set('location', prefix + loc);
     if (prefix !== '/b') for (const [k, v] of Object.entries(CORS)) out.set(k, v);
     return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: out });
   },
