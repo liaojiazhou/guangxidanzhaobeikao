@@ -7,9 +7,11 @@
 //   node tools/mutual-backup.mjs --selftest   # 内置假三台数据断言合并逻辑，不联网
 //
 // 环境变量（密钥只从环境读，绝不写文件、绝不打印）：
-//   REPLICATE_SECRET            必填，B/C sync+features 的 admin 接口密钥（与服务端同值）
-//   SUPABASE_SERVICE_ROLE_KEY   必填，A 的 service_role 密钥（绕 RLS 读写各表）
-//                               （也认 SUPABASE_SECRET_KEY 作为别名）
+//   REPLICATE_SECRET            必填，三台 admin 接口密钥（与服务端同值）；
+//                               A 优先走 Edge Function mutual-admin（函数内用平台
+//                               自动注入的 service_role 读写，外部不用拿 sb_secret_）
+//   SUPABASE_SERVICE_ROLE_KEY   可选，A 直连 PostgREST 的兜底密钥（也认
+//                               SUPABASE_SECRET_KEY 别名）；mutual-admin 通时不需要
 //   SUPABASE_URL / B_SYNC_URL / B_FEATURES_URL / C_SYNC_URL / C_FEATURES_URL
 //                               可选，覆盖默认地址（C 默认直连 Neon，不经官网代理，
 //                               这样官网挂了互备照样能跑；代理已修转发密钥头，
@@ -177,7 +179,8 @@ async function fetchRetry(url, init, label) {
       try { json = JSON.parse(text); } catch (e) { /* 非 JSON 响应 */ }
       if (resp.ok) return { status: resp.status, json, text };
       lastErr = new Error(label + " HTTP " + resp.status +
-        (json && json.error ? " " + json.error : ""));
+        (json && (json.error || json.message || json.msg)
+          ? " " + String(json.error || json.message || json.msg).slice(0, 160) : ""));
       lastErr.status = resp.status;
       lastErr.body = json;
       if (resp.status < 500 && resp.status !== 429) throw lastErr; // 4xx 重试无意义
@@ -217,9 +220,17 @@ async function fetchBC(site, syncBase, featBase, secret) {
   return out;
 }
 
+// A 鉴权头：新版 sb_secret_ 密钥不是 JWT，只能放 apikey 头，
+// 放进 Authorization: Bearer 会被 Supabase 判 401；旧版 service_role JWT 两头都带。
+function supabaseHeaders(key, extra) {
+  const headers = { apikey: key, ...(extra || {}) };
+  if (!String(key).startsWith("sb_")) headers.Authorization = "Bearer " + key;
+  return headers;
+}
+
 // A 拉取：service_role REST 分页 + 形状归一化（时间统一毫秒）
 async function fetchA(base, key) {
-  const headers = { apikey: key, Authorization: "Bearer " + key };
+  const headers = supabaseHeaders(key);
   const pull = async (table, order, pageSize) => {
     const rows = [];
     for (let offset = 0; ; offset += pageSize) {
@@ -239,6 +250,9 @@ async function fetchA(base, key) {
     await pull("user_ip", "account.asc", 1000),
     await pull("visitor_ip", "visitor_hash.asc", 1000),
   ];
+  return normalizeA({ accounts, progress, leaderboard, feedback, userIp, visitorIp });
+}
+function normalizeA({ accounts, progress, leaderboard, feedback, userIp, visitorIp }) {
   const sha = (obj) => createHash("sha256").update(canonical(obj)).digest("hex");
   return {
     raw: { accounts, progress },
@@ -273,7 +287,7 @@ async function fetchA(base, key) {
 }
 // A Auth 用户映射（username -> uuid），补账号/快照进 A 时填 owner/user_id 用
 async function fetchAuthUsers(base, key) {
-  const headers = { apikey: key, Authorization: "Bearer " + key };
+  const headers = supabaseHeaders(key);
   const map = new Map();
   for (let page = 1; ; page++) {
     const { json } = await fetchRetry(
@@ -286,6 +300,55 @@ async function fetchAuthUsers(base, key) {
     }
     if (users.length < 1000) return map;
   }
+}
+
+// A 优先走 Edge Function mutual-admin：GET export?kind= 分页拉六类、
+// POST import 回写，形状与 B/C admin 接口对齐；只需 REPLICATE_SECRET 头，
+// 不用在外部持有 sb_secret_/service_role。函数没部署/不通时 main 回落直连。
+function mutualAdminBase(base) { return base + "/functions/v1/mutual-admin"; }
+async function fetchAFunction(base, secret) {
+  const headers = { "X-Replicate-Secret": secret };
+  const pull = async (kind, limit) => {
+    const rows = [];
+    let cursor = "";
+    for (;;) {
+      const q = "?kind=" + kind + "&limit=" + limit +
+        (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+      const { json } = await fetchRetry(mutualAdminBase(base) + "/export" + q,
+        { headers }, "A 函数 export " + kind);
+      if (!json || json.ok !== true || !Array.isArray(json.rows))
+        throw new Error("A 函数 export " + kind + " 响应形状不对");
+      rows.push(...json.rows);
+      if (!json.nextCursor) return rows;
+      cursor = json.nextCursor;
+    }
+  };
+  const [accounts, progress, leaderboard, feedback, userIp, visitorIp] = [
+    await pull("accounts", 1000), await pull("snapshots", 100),
+    await pull("leaderboard", 1000), await pull("feedback", 1000),
+    await pull("user_ip", 1000), await pull("visitor_ip", 1000),
+  ];
+  return normalizeA({ accounts, progress, leaderboard, feedback, userIp, visitorIp });
+}
+async function writeAFunction(base, secret, needs) {
+  const headers = { "X-Replicate-Secret": secret, "Content-Type": "application/json" };
+  const counts = { accounts: 0, snapshots: 0, leaderboard: 0, feedback: 0, user_ip: 0, visitor_ip: 0 };
+  const skipped = { accounts: [], snapshots: [] };
+  // 快照体积大单独按字节切批，其余五类一包发（函数内再分批 upsert）
+  const batches = [{ accounts: needs.accounts, leaderboard: needs.leaderboard,
+    feedback: needs.feedback, user_ip: needs.user_ip, visitor_ip: needs.visitor_ip }];
+  for (const part of chunkByBytes(needs.snapshots, 4 * 1024 * 1024))
+    batches.push({ snapshots: part });
+  for (const payload of batches) {
+    if (!Object.values(payload).some((v) => v && v.length)) continue;
+    const { json } = await fetchRetry(mutualAdminBase(base) + "/import",
+      { method: "POST", headers, body: JSON.stringify(payload) }, "A 函数 import");
+    if (!json || json.ok !== true) throw new Error("A 函数 import 响应形状不对");
+    for (const k of Object.keys(counts)) counts[k] += Number(json.counts?.[k]) || 0;
+    skipped.accounts.push(...(json.skipped?.accounts || []));
+    skipped.snapshots.push(...(json.skipped?.snapshots || []));
+  }
+  return { counts, skipped };
 }
 
 // ---------- 回写 ----------
@@ -329,10 +392,10 @@ async function writeBC(site, syncBase, featBase, secret, needs) {
   return counts;
 }
 async function writeA(base, key, needs, rawA, authUsers) {
-  const headers = {
-    apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json",
+  const headers = supabaseHeaders(key, {
+    "Content-Type": "application/json",
     Prefer: "resolution=merge-duplicates,return=minimal",
-  };
+  });
   const upsert = async (table, conflict, rows, label) => {
     let done = 0;
     for (const part of chunk(rows, 500)) {
@@ -419,14 +482,24 @@ async function main() {
   const env = (k) => process.env[k] || DEFAULTS[k] || "";
   const secret = process.env.REPLICATE_SECRET || "";
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
-  if (!secret || !serviceKey) {
-    console.error("缺环境变量：" +
-      [!secret && "REPLICATE_SECRET", !serviceKey && "SUPABASE_SERVICE_ROLE_KEY"]
-        .filter(Boolean).join("、") + "（值只放 Secrets/环境，不要写进文件）");
+  if (!secret) {
+    console.error("缺环境变量：REPLICATE_SECRET（值只放 Secrets/环境，不要写进文件）");
     process.exit(2);
   }
+  const aBase = trimSlash(env("SUPABASE_URL"));
+  let aViaFunction = false;
   const sites = {
-    A: () => fetchA(trimSlash(env("SUPABASE_URL")), serviceKey),
+    A: async () => {
+      try {
+        const data = await fetchAFunction(aBase, secret);
+        aViaFunction = true;
+        return data;
+      } catch (e) {
+        if (!serviceKey) throw e;
+        console.error("A 函数 mutual-admin 不通（" + e.message + "），回落直连 PostgREST");
+        return fetchA(aBase, serviceKey);
+      }
+    },
     B: () => fetchBC("B", trimSlash(env("B_SYNC_URL")), trimSlash(env("B_FEATURES_URL")), secret),
     C: () => fetchBC("C", trimSlash(env("C_SYNC_URL")), trimSlash(env("C_FEATURES_URL")), secret),
   };
@@ -438,7 +511,8 @@ async function main() {
     } catch (e) {
       failed.push(site);
       console.error(site + " 拉取失败：" + e.message +
-        (/401|503/.test(e.message) ? "（查 REPLICATE_SECRET 是否已配到该台、admin 接口是否已部署）" : ""));
+        (/401|503|404/.test(e.message)
+          ? "（查 REPLICATE_SECRET 是否已配到该台、admin 接口/mutual-admin 函数是否已部署）" : ""));
     }
   }
   const okSites = ["A", "B", "C"].filter((s) => data[s]);
@@ -468,12 +542,14 @@ async function main() {
   for (const site of okSites) {
     try {
       let counts, skipped = null;
-      if (site === "A") {
+      if (site === "A" && aViaFunction) {
+        ({ counts, skipped } = await writeAFunction(aBase, secret, needs.A));
+      } else if (site === "A") {
         const needAuth = needs.A.accounts.length || needs.A.snapshots.length;
         const authUsers = needAuth
-          ? await fetchAuthUsers(trimSlash(env("SUPABASE_URL")), serviceKey) : new Map();
+          ? await fetchAuthUsers(aBase, serviceKey) : new Map();
         ({ counts, skipped } = await writeA(
-          trimSlash(env("SUPABASE_URL")), serviceKey, needs.A, data.A.raw, authUsers));
+          aBase, serviceKey, needs.A, data.A.raw, authUsers));
       } else if (site === "B") {
         counts = await writeBC("B", trimSlash(env("B_SYNC_URL")), trimSlash(env("B_FEATURES_URL")), secret, needs.B);
       } else {
@@ -574,7 +650,7 @@ function selftest() {
 if (process.argv.includes("--selftest")) selftest();
 else if (process.argv.includes("--help")) {
   console.log("用法：node tools/mutual-backup.mjs [--dry-run|--selftest]\n" +
-    "环境变量：REPLICATE_SECRET、SUPABASE_SERVICE_ROLE_KEY（必填）；" +
+    "环境变量：REPLICATE_SECRET（必填）、SUPABASE_SERVICE_ROLE_KEY（可选兜底）；" +
     "SUPABASE_URL/B_SYNC_URL/B_FEATURES_URL/C_SYNC_URL/C_FEATURES_URL（可选覆盖）");
 } else {
   main().catch((e) => { console.error("互备失败：" + e.message); process.exit(1); });
