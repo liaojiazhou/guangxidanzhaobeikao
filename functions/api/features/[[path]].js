@@ -779,7 +779,7 @@ export async function onRequest(context) {
   const parts = Array.isArray(params.path) ? params.path : [params.path].filter(Boolean);
   return handleFeatures({
     server: "B", db: makeFeaturesDbB(env.DB),
-    getEnv: (k) => env[k], fetchImpl: fetch,
+    getEnv: (k) => env[k], fetchImpl: (...a) => fetch(...a),
     verifyUser: (req) => authenticateB(env, req),
   }, request, "features/" + parts.join("/"));
 }
