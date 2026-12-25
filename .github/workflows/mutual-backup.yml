@@ -1,0 +1,50 @@
+name: mutual-backup
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只拉取合并打印计划，不回写"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mutual-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 三台互备
+        env:
+          REPLICATE_SECRET: ${{ secrets.REPLICATE_SECRET }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          B_SYNC_URL: ${{ vars.B_SYNC_URL }}
+          B_FEATURES_URL: ${{ vars.B_FEATURES_URL }}
+          C_SYNC_URL: ${{ vars.C_SYNC_URL }}
+          C_FEATURES_URL: ${{ vars.C_FEATURES_URL }}
+        run: |
+          SCRIPT=""
+          for p in three-server/tools/mutual-backup.mjs tools/mutual-backup.mjs mutual-backup.mjs; do
+            if [ -f "$p" ]; then SCRIPT="$p"; break; fi
+          done
+          if [ -z "$SCRIPT" ]; then
+            echo "仓库里找不到 mutual-backup.mjs，请先把脚本放进仓库（tools/ 或 three-server/tools/）"
+            exit 1
+          fi
+          for v in SUPABASE_URL B_SYNC_URL B_FEATURES_URL C_SYNC_URL C_FEATURES_URL; do
+            if [ -z "$(eval echo \$$v)" ]; then unset $v; fi
+          done
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node "$SCRIPT" --dry-run
+          else
+            node "$SCRIPT"
+          fi
