@@ -22,7 +22,7 @@ function showErr(msg){
  render();
  }catch(e2){try{document.title='启动报错: '+String(msg).slice(0,80);}catch(e3){}}
 }
-window.addEventListener('error',function(e){var m=(e.message||'error')+' @'+(e.lineno||'?')+':'+(e.colno||'?');errs.push(m);showErr(m);},true);
+window.addEventListener('error',function(e){if(!e.message)return;var m=e.message+' @'+(e.lineno||'?')+':'+(e.colno||'?');errs.push(m);showErr(m);},true);
 window.addEventListener('unhandledrejection',function(e){var r=e.reason;var m='Promise: '+((r&&r.message)||r||'rejection');errs.push(m);showErr(m);});
 window.__dzBootErrors=errs;
 var __bootDone=false;
@@ -4141,8 +4141,16 @@ html[data-theme="dark"] .landing-btn.apk{background:linear-gradient(160deg,rgba(
       </div>
     </div>
     <div id="aiSpeedWrap">
-      <button type="button" class="menurow" id="aiSpeedToggle" aria-expanded="false"><span class="qic violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span><span class="qtx"><b>AI 测速</b><small>智谱 / 白鹿 / 公益 / 豆包服务器延迟</small></span><span class="chev">›</span></button>
+      <button type="button" class="menurow" id="aiSpeedToggle" aria-expanded="false"><span class="qic violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span><span class="qtx"><b>AI 打分</b><small>选打分用的 AI / 测速</small></span><span class="chev">›</span></button>
       <div id="aiSpeedEditor" class="subeditor hidden">
+        <label class="field">打分用哪个 AI<select id="aiPickSel">
+          <option value="auto">自动（四路谁先出分用谁）</option>
+          <option value="zhipu">智谱</option>
+          <option value="bailu">白鹿</option>
+          <option value="gongyi">幻城</option>
+          <option value="doubao">豆包</option>
+        </select></label>
+        <p class="muted" style="margin:6px 0">选定后只用那一路，失败会提示切回自动。</p>
         <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>智谱直连</b><span id="aiMsZhipu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
         <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>白鹿直连</b><span id="aiMsBailu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
         <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>公益直连</b><span id="aiMsGongyi" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
@@ -4940,7 +4948,7 @@ return (i+1)+".("+(Number(s.points)||0)+"分)"+String(s.q||"").slice(0,180)+
 "\n【得分点】:"+((s.rubric||[]).slice(0,6).join("；")).slice(0,260)+
 "\n【学生答案】:"+(String(s.answer||"").slice(0,500)||(String(s.sketch||"").indexOf("data:image/")===0?(noImage?"(已画草图)":"(已画草图，见附图)"):"(没写)"));
 }).join("\n");
-return "广西单招综合探究阅卷。严格逐小问只根据【学生】那一行打分，【参考】和【得分点】是标准答案、不是学生写的，绝不能把参考答案当成学生答案。学生答案与题目无关、乱写、地名店名、答非所问、没写，一律0分并在点评写明与题目无关；只答到部分得分点按比例给分；意思对即给分不要求原文；0.5倍数不超满分。给分前先核对学生原文确实包含该得分点，核对不上不给。\n题:"+
+return "广西单招综合探究阅卷。严格逐小问只根据【学生】那一行打分，【参考】和【得分点】是标准答案、不是学生写的，绝不能把参考答案当成学生答案。学生答案与题目无关、乱写、地名店名、答非所问、没写，一律0分并在点评写明与题目无关；只答到部分得分点按比例给分，答到一个得分点就给该点分、不要判无关；意思对即给分不要求原文；0.5倍数不超满分。给分前先核对学生原文确实包含该得分点，核对不上不给。\n题:"+
 String(item.title||"").slice(0,100)+"\n材料:"+String(item.material||"").slice(0,350)+"\n"+lines+
 "\n只输出JSON:{\"subs\":[{\"score\":数字,\"comment\":\"点评≤24字\"}]}共"+subs.length+"项顺序一致。";
 }
@@ -5001,8 +5009,9 @@ if(!cfg)throw new Error("no aiRace config");
 var base=String(cfg.baseUrl).replace(/\/+$/,"");
 var url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
 return Promise.all(items.map(function(item){
+function gpost(){
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||25000,25000));
+var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||30000,30000));
 if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
 else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
 return fetch(url,{method:"POST",
@@ -5014,7 +5023,16 @@ signal:ctrl?ctrl.signal:undefined
 clearTimeout(timer);
 if(!r.ok)throw new Error("gongyi http "+r.status);
 return r.json();
-}).then(function(data){
+}).catch(function(e){clearTimeout(timer);throw e;});
+}
+/* 幻城上游间歇522/断连：429/5xx/网络失败退避重试一次（自动模式其余路先出分会取消本路） */
+var g0=Date.now();
+function gtry(n){return gpost().catch(function(e){
+var msg=String((e&&e.message)||e||"");
+if(n<1&&Date.now()-g0<12000&&!(outerSignal&&outerSignal.aborted)&&!/abort/i.test(msg)&&(/gongyi http (429|5\d\d)|gongyi empty/.test(msg)||/fetch|network|load failed/i.test(msg)))
+return new Promise(function(res){setTimeout(res,900);}).then(function(){return gtry(n+1);});
+throw e;});}
+return gtry(0).then(function(data){
 var content=data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content;
 if(!content)throw new Error("gongyi empty");
 var out=aiRaceParse(content),arr=Array.isArray(out.subs)?out.subs:[];
@@ -5025,7 +5043,7 @@ var sc=Number(arr[i]&&arr[i].score);if(!isFinite(sc))throw new Error("gongyi bad
 return aiSanitizeSub(s,sc,(arr[i]&&arr[i].comment)||"","gongyi");});
 return{score:graded.reduce(function(a,x){return a+x.score;},0),subs:graded,
 provider:"gongyi",model:cfg.model,fallback:false};
-}).catch(function(e){clearTimeout(timer);throw e;});
+});
 })).then(function(grades){
 return{grades:grades,provider:"gongyi",model:cfg.model,fallback:false,raceWinner:"gongyi"};
 });
@@ -5034,9 +5052,12 @@ return{grades:grades,provider:"gongyi",model:cfg.model,fallback:false,raceWinner
 
 /* 豆包服务器打分：密钥藏 Cloudflare，服务器每日限额49万 */
 function gradeFetchDoubaoDirect(payload,timeoutMs,outerSignal){
-/* 豆包走Cloudflare服务器藏密钥：软件不带密钥，服务器每日限额49万防刷欠费 */
+/* 豆包走Cloudflare服务器藏密钥：软件不带密钥，服务器每日限额49万防刷欠费；
+   B/C 都挂时链里还有 A grade-answer（实际智谱/白鹿），provider 按响应实际值标注 */
 var items=Array.isArray(payload&&payload.items)?payload.items:[];
 if(!items.length)throw new Error("no items");
+var _gs0=null;try{_gs0=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
+if(!_gs0||!(_gs0.access_token||_gs0.triOwnToken))throw new Error("豆包需登录后使用，可在设置里切回自动");
 var reservation=doubaoReserve({},items.length,1500*items.length);
 if(!reservation)throw new Error("doubao daily limit");
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
@@ -5044,10 +5065,10 @@ var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(t
 if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
 else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
 var _gs=null;try{_gs=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
-/* 豆包顺序故障转移 B->C->旧 /api/grade（同 eventId 不并行双发）；
+/* 豆包顺序故障转移 B->C->A->旧 /api/grade（同 eventId 不并行双发）；
    三重保护模块未就绪时退回旧线路直连 */
 var _gradeP=(window.__dzTri&&window.__dzTri.gradeDoubao)
-?window.__dzTri.gradeDoubao(items,_gs,Math.min(timeoutMs||25000,25000),outerSignal)
+?window.__dzTri.gradeDoubao(items,_gs,Math.min(timeoutMs||35000,35000),outerSignal)
 :fetch("https://danzhao-beikao.pages.dev/api/grade",{method:"POST",
 headers:Object.assign({"Content-Type":"application/json"},
 (_gs&&_gs.access_token)?{Authorization:"Bearer "+_gs.access_token}:{}),
@@ -5057,8 +5078,8 @@ signal:ctrl?ctrl.signal:undefined
 return _gradeP.then(function(data){clearTimeout(timer);
 var grades=Array.isArray(data&&data.grades)?data.grades:[];
 if(!grades.length)throw new Error("doubao empty");
-grades=aiSanitizeGrades(items,grades,"doubao");
-return{grades:grades,provider:"doubao",model:data.model||"doubao-seed-evolving",fallback:false,raceWinner:"doubao"};
+grades=aiSanitizeGrades(items,grades,data.provider||"doubao");
+return{grades:grades,provider:data.provider||"doubao",model:data.model||"doubao-seed-evolving",fallback:!!data.fallback,raceWinner:"doubao"};
 }).catch(function(e){clearTimeout(timer);throw e;});
 }
 
@@ -5070,7 +5091,7 @@ return bailuRaceConfig().then(function(cfg){
 if(!cfg)throw new Error("no bailuRace config");
 return Promise.all(items.map(function(item){
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||25000,25000));
+var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||40000,40000));
 if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
 else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
 return fetch("https://bailucode.com/openapi/v1/chat/completions",{method:"POST",
@@ -5136,37 +5157,35 @@ subs:(item.subs||[]).map(function(sub){return{q:String(sub.q||"").slice(0,180),p
 reference:String(sub.reference||"").slice(0,220),rubric:(sub.rubric||[]).slice(0,6).map(function(x){return String(x).slice(0,60);}),
 answer:String(sub.answer||"").slice(0,500),sketch:(String(sub.sketch||"").length>400000?"":String(sub.sketch||""))};})};})};
 }
+function dzAiPick(){try{var v=localStorage.getItem("dz_ai_pick");return["zhipu","bailu","gongyi","doubao"].indexOf(v)>=0?v:"auto";}catch(e){return"auto";}}
 function gradeFetchPayload(payload,timeoutMs){
-var short=gradeShortPayload(payload);
+var short=gradeShortPayload(payload);var pick=dzAiPick();
 /* 四路全并行打分：智谱/白鹿/公益/豆包服务器同时开跑，谁先出有效分数显示谁，其余取消 */
 function attempt(ms){
 var ctrls=[0,1,2,3].map(function(){return (typeof AbortController!=="undefined")?new AbortController():null;});
 function sig(i){return ctrls[i]?ctrls[i].signal:undefined;}
-var zhipu;
-try{zhipu=gradeFetchZhipuDirect(short,ms,sig(0));}catch(e){zhipu=Promise.reject(e);}
-var gongyi;
-try{gongyi=gradeFetchGongyi(short,ms,sig(1));}catch(e){gongyi=Promise.reject(e);}
-var bailu;try{bailu=gradeFetchBailuDirect(short,ms,sig(2));}catch(e){bailu=Promise.reject(e);}
-var doubao;try{doubao=gradeFetchDoubaoDirect(short,ms,sig(3));}catch(e){doubao=Promise.reject(e);}
+var lanes={zhipu:function(){return gradeFetchZhipuDirect(short,ms,sig(0));},gongyi:function(){return gradeFetchGongyi(short,ms,sig(1));},bailu:function(){return gradeFetchBailuDirect(short,ms,sig(2));},doubao:function(){return gradeFetchDoubaoDirect(short,ms,sig(3));}};
+var names=pick==="auto"?Object.keys(lanes):[pick];
+var jobs=names.map(function(n){try{return lanes[n]();}catch(e){return Promise.reject(e);}});
 return new Promise(function(resolve,reject){
 var done=false,failed=0,errs=[];
 function win(d,idx){if(done)return;done=true;
  d.raceWinner=d.provider;resolve(d);
  /* 先出分再取消其余三路，取消产生的 abort 不再当失败处理 */
  setTimeout(function(){ctrls.forEach(function(c,i){if(i!==idx&&c)try{c.abort();}catch(e){}});},0);}
-function fail(e){if(done)return;errs.push(e);if(++failed>=4){
+function fail(e){if(done)return;errs.push(e);if(++failed>=jobs.length){
  var busy=errs.some(function(x){return /abort|timeout|429|503|繁忙/i.test(String((x&&x.message)||x||""));});
- reject(new Error(busy?"AI繁忙或超时":"没网或接口忙"));}}
-zhipu.then(function(d){win(d,0);},fail);
-gongyi.then(function(d){win(d,1);},fail);
-bailu.then(function(d){win(d,2);},fail);
-doubao.then(function(d){win(d,3);},fail);
+ var nm={zhipu:"智谱",bailu:"白鹿",gongyi:"幻城",doubao:"豆包"}[pick];
+ var special=errs.map(function(x){return String((x&&x.message)||x||"");}).filter(function(m){return /需登录/.test(m);})[0];
+reject(new Error(special||(pick!=="auto"?(nm+"打分失败，可在设置里切回自动"):(busy?"AI繁忙或超时":"没网或接口忙"))));}}
+var laneIdx={zhipu:0,gongyi:1,bailu:2,doubao:3};jobs.forEach(function(j,i){j.then(function(d){win(d,laneIdx[names[i]]);},fail);});
 });
 }
 var t0=Date.now();
-return attempt(25000).catch(function(e){
-if(Date.now()-t0>45000)throw e;
-return attempt(20000);
+return attempt(40000).catch(function(e){
+if(/需登录|no .* config/.test(String((e&&e.message)||e||"")))throw e;
+if(Date.now()-t0>35000)throw e; /* 慢超时不重试第二轮,免得单选模式等太久;快失败才重试 */
+return attempt(30000);
 });
 }
 function gradeItemsPayload(openIds,openAnswers,provider){
@@ -5203,6 +5222,8 @@ return ztry(0).catch(function(){return{ok:false,ms:Date.now()-t0z,provider:provi
 }
 else if(provider==="bailu")cfgP=bailuRaceConfig();
 else if(provider==="doubao"){
+var _ps=null;try{_ps=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
+if(!_ps||!(_ps.access_token||_ps.triOwnToken))return Promise.resolve({ok:false,ms:0,provider:provider,status:401,reason:"login-required",model:"doubao-seed-evolving"});
 var t0d=Date.now();
 if(!doubaoReserve({},1,100))return Promise.resolve({ok:false,ms:0,provider:provider,status:0,reason:"daily-limit"});
 var _dc=(typeof AbortController!=="undefined")?new AbortController():null;var _dt=setTimeout(function(){if(_dc)try{_dc.abort();}catch(e){}},10000);
@@ -5221,21 +5242,23 @@ return{ok:false,ms:0,provider:provider,status:0,reason:"daily-limit"};
 var base=String(cfg.baseUrl||"").replace(/\/+$/,"");
 var url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
 var t0=Date.now();
+function attempt(n){var ts=Date.now();
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
 var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},15000);
-function attempt(n){var ts=Date.now();
 return fetch(url,{method:"POST",
 headers:{"Content-Type":"application/json",Authorization:"Bearer "+cfg.key},
-body:JSON.stringify(provider==="doubao"?{model:cfg.model,temperature:0,max_tokens:1,messages:[{role:"user",content:"只回1"}]}:{model:cfg.model,temperature:0,max_tokens:1,thinking:{type:"disabled"},
+body:JSON.stringify(provider==="gongyi"?{model:cfg.model,temperature:0,max_tokens:128,thinking:{type:"disabled"},messages:[{role:"user",content:'只输出JSON:{"subs":[{"score":1,"comment":"好"}]}'}]}:{model:cfg.model,temperature:0,max_tokens:1,thinking:{type:"disabled"},
 messages:[{role:"user",content:"只回1"}]}),
 signal:ctrl?ctrl.signal:undefined
 }).then(function(r){
-return r.text().catch(function(){return "";}).then(function(){
-if((r.status===429||r.status>=500)&&n<1)
-return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});
+return r.text().catch(function(){return "";}).then(function(txt){
+var badContent=false;
+if(provider==="gongyi"&&r.ok){try{var d=JSON.parse(txt);badContent=!(d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content);}catch(e){badContent=true;}}
+if(((r.status===429||r.status>=500)||badContent)&&n<1&&Date.now()-t0<12000){clearTimeout(timer);
+return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});}
 clearTimeout(timer);
-return{ok:r.ok,ms:Date.now()-ts,provider:provider,status:r.status,model:cfg.model,retries:n};});
-}).catch(function(e){if(n<1)return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});
+return{ok:r.ok&&!badContent,ms:Date.now()-ts,provider:provider,status:badContent?502:r.status,model:cfg.model,retries:n};});
+}).catch(function(e){if(n<1&&Date.now()-t0<12000){clearTimeout(timer);return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});}
 clearTimeout(timer);return{ok:false,ms:Date.now()-t0,provider:provider,status:0,model:cfg.model};});}
 return attempt(0);
 }).catch(function(){return{ok:false,ms:0,provider:provider,status:0,reason:"no-config"};});
@@ -5296,8 +5319,9 @@ if(entry)entry.total=exam.result.total;
 hooks.save();hooks.rerender();
 setStatus("✓ AI 批改完成（"+(data.provider==="zhipu"?"智谱":(data.provider==="gongyi"?"公益":(data.provider==="bailu"?"白鹿":(data.provider==="doubao"?"豆包":"智谱"))))+"）：综合探究分数已修正到总分里，每小题的紫色「AI 批改」框里有点评。");
 hooks.toast("AI 打分完成，总分 "+exam.result.total+" 分");
-}).catch(function(){
-setStatus("本地批改：AI 没连上（没网或接口忙），综合探究按本地得分点打分，分数照样算进总分。");
+}).catch(function(e){
+var m=String((e&&e.message)||"");
+setStatus("本地批改：AI 没打成（"+(/切回自动|需登录/.test(m)?m:"没网或接口忙")+"），综合探究按本地得分点打分，分数照样算进总分。");
 });
 }
 
@@ -5307,7 +5331,7 @@ reviewHTML:reviewHTML,gradeAll:gradeAll,probeDirect:probeDirect,aiRaceConfig:aiR
 })();
 </script>
 
-<script>"use strict";var _0x8d747c={it:"信息技术",tech:"通用技术",music:"音乐",art:"美术",labour:"综合实践与劳动"};var Q=[];/* 题库全部走云端：首次打开自动同步，同步后缓存本机离线刷 */var _0xbaee30={};var _0x452e81="danzhao_offline_v1";var _0x3d80ff="danzhao_accounts_v1";function _0xca4a45(){return{stats:{},checks:{},exams:[],history:[]};}function _0xd729e2(_0x4d5f3f){if(!_0x4d5f3f||typeof _0x4d5f3f!=="object")_0x4d5f3f={};if(!_0x4d5f3f.stats||typeof _0x4d5f3f.stats!=="object")_0x4d5f3f.stats={};if(!_0x4d5f3f.checks||typeof _0x4d5f3f.checks!=="object")_0x4d5f3f.checks={};if(!Array.isArray(_0x4d5f3f.exams))_0x4d5f3f.exams=[];if(!Array.isArray(_0x4d5f3f.history))_0x4d5f3f.history=[];return _0x4d5f3f;}var legacyData=null;try{var _0x46a160=localStorage.getItem(_0x452e81);if(_0x46a160){var _0x30c25b=JSON.parse(_0x46a160);if(_0x30c25b&&_0x30c25b.stats)legacyData=_0xd729e2(_0x30c25b);}}catch(_0x2d2b6c){}var _0x9ae30d={users:{},lastUser:""};try{var _0x4da947=localStorage.getItem(_0x3d80ff);if(_0x4da947){var _0x7c255f=JSON.parse(_0x4da947);if(_0x7c255f&&_0x7c255f.users)_0x9ae30d=_0x7c255f;}}catch(_0x2d2b6c){}if(!_0x9ae30d.users)_0x9ae30d.users={};var _0x000bc7=null;var _0x3888ab=legacyData||_0xca4a45();function _0x0464bc(){try{localStorage.setItem(_0x3d80ff,JSON.stringify(_0x9ae30d));}catch(_0x2d2b6c){}}function _0x9c57ce(){if(!_0x000bc7)return;_0x9ae30d.users[_0x000bc7].data=_0x3888ab;_0x0464bc();}function _0xd53ca6(salt,_0x0a4f8f){var _0xc5e720=salt+"::"+_0x0a4f8f,h1=0xdeadbeef,h2=0x41c6ce57;for(var _0xbcb30c=0;_0xbcb30c<_0xc5e720.length;_0xbcb30c++){var _0xf988a4=_0xc5e720.charCodeAt(_0xbcb30c);h1=Math.imul(h1^_0xf988a4,2654435761);h2=Math.imul(h2^_0xf988a4,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return(h2>>>0).toString(16).padStart(8,"0")+(h1>>>0).toString(16).padStart(8,"0");}function _0x442cd0(){var _0x92c202="";for(var _0xbcb30c=0;_0xbcb30c<16;_0xbcb30c++)_0x92c202+="0123456789abcdef"[Math.floor(Math.random()*16)];return _0x92c202;}function _0xa65cb2(type,detail){if(!_0x3888ab.history)_0x3888ab.history=[];_0x3888ab.history.push({ts:Date.now(),type:type,detail:detail});if(_0x3888ab.history.length>100)_0x3888ab.history=_0x3888ab.history.slice(-100);_0x9c57ce();}function _0x61bc0c(_0xbcb30c){return Q[_0xbcb30c][0]+"_"+_0xbcb30c;}function _0xe8c1fc(_0xbcb30c){var _0x81900e=_0x61bc0c(_0xbcb30c);if(!_0x3888ab.stats[_0x81900e])_0x3888ab.stats[_0x81900e]={seen:0,right:0,wrong:0,streak:0,inWrong:false};return _0x3888ab.stats[_0x81900e];}function _0x12076b(_0xbcb30c){var _0x4ee148=Q[_0xbcb30c][6];if(!_0x4ee148)return"single";if(_0x4ee148==="judge")return"judge";return"comp";}function _0x957b59(_0xbcb30c){var _0x4ee148=Q[_0xbcb30c][6];return _0x4ee148&&_0x4ee148.indexOf("comp:")===0?_0x4ee148.slice(5):null;}function _0xf33e8e(_0xbcb30c){var _0x81900e=_0x957b59(_0xbcb30c);if(_0x81900e&&_0xbaee30[_0x81900e])return"【"+_0xbaee30[_0x81900e].title+"】\n"+_0xbaee30[_0x81900e].material+"\n\n"+Q[_0xbcb30c][2];return Q[_0xbcb30c][2];}function _0x355e59(_0x81900e){return document.getElementById(_0x81900e);}function _0x4e5b97(_0x92c202){return _0x92c202.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}var _0x081b00=null;function _0xd941b6(_0x6668cf){var _0x4ee148=_0x355e59("toast");_0x4ee148.textContent=_0x6668cf;_0x4ee148.classList.add("show");clearTimeout(_0x081b00);_0x081b00=setTimeout(function(){_0x4ee148.classList.remove("show");},2600);}function _0x623b5d(_0x7b57a2){for(var _0xbcb30c=_0x7b57a2.length-1;_0xbcb30c>0;_0xbcb30c--){var _0x04b51b=Math.floor(Math.random()*(_0xbcb30c+1));var _0x4ee148=_0x7b57a2[_0xbcb30c];_0x7b57a2[_0xbcb30c]=_0x7b57a2[_0x04b51b];_0x7b57a2[_0x04b51b]=_0x4ee148;}return _0x7b57a2;}function _0x3694a0(_0x4d5f3f){return _0x4d5f3f.getFullYear()+"年"+(_0x4d5f3f.getMonth()+1)+"月"+_0x4d5f3f.getDate()+"日";}function _0x363791(_0x4d5f3f){return _0x4d5f3f.getFullYear()+"-"+(_0x4d5f3f.getMonth()+1)+"-"+_0x4d5f3f.getDate();}var _0x473536={1:{title:"信息技术 · Python",sub:"程序追踪与填空，重点练计数、累加",subj:"it"},2:{title:"音乐",sub:"基础乐理、民族音乐、作品常识",subj:"music"},3:{title:"美术",sub:"中外美术史、作者—作品—特点",subj:"art"},4:{title:"信息技术 · 数据与算法",sub:"二分查找、排序、数据处理、人工智能",subj:"it"},5:{title:"音乐 + 美术",sub:"各45分钟，卡片记忆和混合答题",subj:"music"},6:{title:"通用技术 + 综合实践",sub:"再加综合探究40分钟",subj:"tech"},0:{title:"小测 + 错题复盘",sub:"限时小测45—90分钟，状态不好只复盘",subj:"all"}};var _0x89eb01=[{name:"第一阶段 · 补齐基础",from:"2026-12-15",to:"2027-01-10",desc:"音乐、美术从没概念补到能识别高频考点；信息技术能独立追踪简单程序。1月10日前做一次45题混合测试。"},{name:"第二阶段 · 模块强化",from:"2027-01-11",to:"2027-02-07",desc:"从知道概念到能在情境题中应用：二分查找、排序、计数模型；音乐美术流派与作品专题。"},{name:"第三阶段 · 综合探究突破",from:"2027-02-08",to:"2027-02-28",desc:"适应6道综合探究题共90分的作答方式，每周至少6道，覆盖五个模块。"},{name:"第四阶段 · 整卷模拟",from:"2027-03-01",to:"2027-03-14",desc:"每周1次整卷训练，至少2次完整150分钟模拟；模拟后当天复盘。"},{name:"第五阶段 · 考前收尾",from:"2027-03-15",to:"2027-03-20",desc:"不再学新内容，复习错题和卡片；留意打印准考证，3月20日整理证件早点休息。"}];function _0x9ba43c(_0x2d9d84){var _0x4ee148=_0x363791(_0x2d9d84);for(var _0xbcb30c=0;_0xbcb30c<_0x89eb01.length;_0xbcb30c++){var _0x92c202=_0x89eb01[_0xbcb30c];var from=_0x92c202.from.split("-"),to=_0x92c202.to.split("-");var _0x99957c=new Date(+from[0],+from[1]-1,+from[2]),_0x2d2b6c=new Date(+to[0],+to[1]-1,+to[2],23,59);if(_0x2d9d84>=_0x99957c&&_0x2d9d84<=_0x2d2b6c)return _0xbcb30c;}if(_0x2d9d84<new Date(2026,11,15))return-1;return _0x89eb01.length;}var _0x2d9d84=new Date();_0x2d9d84.setHours(0,0,0,0);var _0xb21764=new Date(2027,2,21);var _0xe1fa68=["周日","周一","周二","周三","周四","周五","周六"];function _0xe9a961(){var _0x1b7a62=_0x473536[_0x2d9d84.getDay()];if(_0x2d9d84.getDay()===0)return[["限时小测（30分钟）","混合刷20题，计时完成，看正确率","today"],["重做错题（25分钟）","把错题本里的题重做一遍","wrong"],["本周小结（20分钟）","哪个科目正确率最低，下周多给它时间","my"],["整理卡片（15分钟）","音乐美术只留还会错的卡片","plan"]];return[["复习昨天的错题（10分钟）","先把错题本过一遍再学新的","wrong"],["主任务："+_0x1b7a62.title+"（45分钟）",_0x1b7a62.sub,"subj"],["刷题练习（25分钟）","点右边箭头，一题一题做","today"],["整理错题（10分钟）","想清楚每道错题为什么错","wrong"]];}function _0x23fa49(){var _0x1b7a62=_0x473536[_0x2d9d84.getDay()];_0x355e59("todayDate").textContent=_0x3694a0(_0x2d9d84)+" · "+_0xe1fa68[_0x2d9d84.getDay()];_0x355e59("todayTitle").textContent="今天学："+_0x1b7a62.title;_0x355e59("todaySub").textContent=_0x1b7a62.sub+" · 每天1.5小时";var diff=Math.round((_0xb21764-_0x2d9d84)/86400000);_0x355e59("daysLeft").textContent=diff>=0?diff:0;var _0xfadc5c=_0x9ba43c(_0x2d9d84);_0x355e59("stageNow").textContent=_0xfadc5c<0?"备考还没开始，先熟悉题型":(_0xfadc5c>=_0x89eb01.length?"考试日到了，加油！":"当前："+_0x89eb01[_0xfadc5c].name);var _0xfb7a92=_0xe9a961(),key=_0x363791(_0x2d9d84);if(!_0x3888ab.checks[key])_0x3888ab.checks[key]=_0xfb7a92.map(function(){return false;});var _0x7665fd="",done=0;_0xfb7a92.forEach(function(_0x4ee148,_0xbcb30c){var _0xe16b2b=!!_0x3888ab.checks[key][_0xbcb30c];if(_0xe16b2b)done++;_0x7665fd+='<div class="task'+(_0xe16b2b?" done":"")+'"><label class="task-main"><input type="checkbox" data-task="'+_0xbcb30c+'"'+(_0xe16b2b?" checked":"")+'><span>'+_0x4e5b97(_0x4ee148[0])+"<small>"+_0x4e5b97(_0x4ee148[1])+'</small></span></label><button type="button" class="task-go" data-go="'+_0x4ee148[2]+'" aria-label="开始：'+_0x4e5b97(_0x4ee148[0])+'">›</button></div>';});_0x355e59("taskList").innerHTML=_0x7665fd;_0x355e59("taskProg").textContent="（"+done+"/"+_0xfb7a92.length+"）";_0x355e59("taskBar").style.width=(_0xfb7a92.length?done/_0xfb7a92.length*100:0)+"%";var _0x310f0f=_0x355e59("taskList").querySelectorAll("input");_0x310f0f.forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("change",function(){_0x3888ab.checks[key][+_0x5aa4e9.getAttribute("data-task")]=_0x5aa4e9.checked;_0x9c57ce();_0x23fa49();if(_0x5aa4e9.checked)_0xd941b6("打卡成功，继续加油 💪");});});_0x355e59("taskList").querySelectorAll(".task-go").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){var _0xgo=_0x5aa4e9.getAttribute("data-go");if(_0xgo==="wrong"){_0x7242d4("wrong");}else if(_0xgo==="subj"||_0xgo==="today"){_0x146872=[_0x473536[_0x2d9d84.getDay()].subj];_0x84e2d9();_0x7242d4("quiz");_0xd941b6(_0xgo==="subj"?"已选好主任务科目，点「开始刷题」":"已选好今天的科目，点「开始刷题」");}else if(_0xgo){_0x7242d4(_0xgo);}});});_0xc7a440();}function _0xc7a440(){var done=0,right=0,seen=0,wrong=0;var _0xa439c9={};Object.keys(_0x8d747c).forEach(function(_0x0355e9){_0xa439c9[_0x0355e9]={total:0,done:0,right:0,seen:0};});var _0xbc998e=0,_dzCompSeen={},_dzCompDone={};Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];/* 首页进度整组口径：综合大题整组算1题（整组口径，含开放大题共3866），已做也整组算1 */var _dzIsComp=_0xce9d5f[6]&&_0xce9d5f[6]!=="judge";if(!_dzIsComp||!_dzCompSeen[_0xce9d5f[6]]){if(_dzIsComp)_dzCompSeen[_0xce9d5f[6]]=1;_0xbc998e++;_0xa439c9[_0xce9d5f[0]].total++;}if(_0x92c202&&_0x92c202.seen>0){if(!_dzIsComp||!_dzCompDone[_0xce9d5f[6]]){if(_dzIsComp)_dzCompDone[_0xce9d5f[6]]=1;done++;_0xa439c9[_0xce9d5f[0]].done++;}seen+=_0x92c202.seen;right+=_0x92c202.right;_0xa439c9[_0xce9d5f[0]].seen+=_0x92c202.seen;_0xa439c9[_0xce9d5f[0]].right+=_0x92c202.right;if(_0x92c202.inWrong)wrong++;}});_0x355e59("stDone").textContent=done+"/"+_0xbc998e;_0x355e59("stAcc").textContent=seen?Math.round(right/seen*100)+"%":"–";_0x355e59("stWrong").textContent=wrong;var _0x607aa0=0;Object.keys(_0x3888ab.checks).forEach(function(_0x0355e9){if(_0x3888ab.checks[_0x0355e9].some(Boolean))_0x607aa0++;});_0x355e59("stDays").textContent=_0x607aa0;var _0x7665fd="";Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x30c25b=_0xa439c9[_0x0355e9];_0x7665fd+='<div class="subjrow"><span>'+_0x8d747c[_0x0355e9]+'</span><span class="r">已做 '+_0x30c25b.done+"/"+_0x30c25b.total+" 题"+(_0x30c25b.seen?" · 正确率 "+Math.round(_0x30c25b.right/_0x30c25b.seen*100)+"%":"")+"</span></div>";});_0x355e59("subjStats").innerHTML=_0x7665fd;}var _0x146872=["all"],selMode="new",selNum=10;window.__dzSelSubjs=_0x146872;window.__dzSetSubjs=function(a){_0x146872=Array.isArray(a)&&a.length?a.slice():["all"];window.__dzSelSubjs=_0x146872;_0x84e2d9();};var _0xb0e102=null;function _0x84e2d9(){window.__dzPaintSubj=_0x84e2d9;window.__dzSelSubjs=_0x146872;var _0x7665fd='<button class="chip'+(_0x146872.indexOf("all")>=0?" on":"")+'" data-subj="all">全部科目</button>';Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x0832a7=Q.filter(function(_0xce9d5f,_0xbcb30c){var _dzK=_0x12076b(_0xbcb30c);return _0xce9d5f[0]===_0x0355e9&&(window.__dzTypeMatch?window.__dzTypeMatch(_0xce9d5f,_dzK,window.__dzSelType):(window.__dzSelType==="comp"?_dzK==="comp":_dzK!=="comp"&&(!window.__dzSelType||window.__dzSelType==="all"||_dzK===window.__dzSelType)));}).length;_0x7665fd+='<button class="chip'+(_0x146872.indexOf(_0x0355e9)>=0?" on":"")+'" data-subj="'+_0x0355e9+'">'+_0x8d747c[_0x0355e9]+" "+_0x0832a7+"题"+"</button>";});_0x355e59("subjChips").innerHTML=_0x7665fd;_0x355e59("subjChips").querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.setAttribute("aria-pressed",_0xca3bb8.classList.contains("on")?"true":"false");_0xca3bb8.addEventListener("click",function(){var _dzS=_0xca3bb8.getAttribute("data-subj");if(_dzS==="all"){_0x146872=["all"];}else{var _dzA=_0x146872.filter(function(x){return x!=="all";});var _dzI=_dzA.indexOf(_dzS);if(_dzI>=0)_dzA.splice(_dzI,1);else _dzA.push(_dzS);if(!_dzA.length||_dzA.length>=5)_dzA=["all"];_0x146872=_dzA;}window.__dzSelSubjs=_0x146872;_0x84e2d9();});});}function _0x48625e(_0x81900e,_0x29e469,_0xb97ea0){_0x355e59(_0x81900e).querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.addEventListener("click",function(){_0x355e59(_0x81900e).querySelectorAll(".chip").forEach(function(_0xb6e9b1){_0xb6e9b1.classList.remove("on");});_0xca3bb8.classList.add("on");_0xb97ea0(_0xca3bb8.getAttribute(_0x29e469));});});}function _0x2c7a3b(list,fromWrong){if(!list.length){_0xd941b6(fromWrong?"错题本是空的，太棒了 🎉":"没有符合条件的题，换个方式试试");return;}_0xb0e102={list:list,pos:0,score:0,wrongList:[],answers:[],fromWrong:!!fromWrong};_0x355e59("quizSetup").classList.add("hidden");_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizPlay").classList.remove("hidden");_0x7242d4("quiz");_0xf5f7d2();}function _0xe1f478(){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){var _dzKind=_0x12076b(_0xbcb30c);if(window.__dzSelType==="comp"?_dzKind!=="comp":_dzKind==="comp")return;if(window.__dzSelType==="image"){if(!_0xce9d5f[7])return;}else if(window.__dzSelType&&window.__dzSelType!=="all"&&_dzKind!==window.__dzSelType)return;if(_0x146872.indexOf("all")<0&&_0x146872.indexOf(_0xce9d5f[0])<0)return;if(window.__dzChapterSet&&!window.__dzChapterSet[_0xbcb30c])return;if(window.__dzImgOnly&&!(typeof _0xce9d5f[7]==="string"&&/^images\//.test(_0xce9d5f[7])))return;if(window.__dzDiff&&_0xce9d5f[9]!==window.__dzDiff)return;if(selMode==="new"){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.seen>0)return;}list.push(_0xbcb30c);});if(selMode==="rand")_0x623b5d(list);else if(window.__dzSelType!=="comp"){/* 多科只做新题/按顺序：各科轮流交错，不再只出第一科；科内顺序不变 */var _dzBy={},_dzOrd=[];list.forEach(function(_dzI){var _dzS=Q[_dzI][0];if(!_dzBy[_dzS]){_dzBy[_dzS]=[];_dzOrd.push(_dzS);}_dzBy[_dzS].push(_dzI);});if(_dzOrd.length>1){_dzOrd.sort(function(a,b){var ia=_0x146872.indexOf(a),ib=_0x146872.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);});var _dzMix=[],_dzMore=true;while(_dzMore){_dzMore=false;_dzOrd.forEach(function(_dzS){if(_dzBy[_dzS].length){_dzMix.push(_dzBy[_dzS].shift());_dzMore=true;}});}list=_dzMix;}}if(selNum>0)list=list.slice(0,selNum);_0x2c7a3b(list,false);}function _0x9401b9(subj,type){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.inWrong&&(!subj||subj==="all"||_0xce9d5f[0]===subj)&&(!type||type==="all"||type.split(",").indexOf(_0x12076b(_0xbcb30c))!==-1))list.push(_0xbcb30c);});return list;}function _0xdzPaintQ(_0x04b51b){var _0xbcb30c=_0xb0e102.list[_0xb0e102.pos],_0xce9d5f=Q[_0xbcb30c],_0xf5bab5=(_0x04b51b===_0xce9d5f[4]);_0x355e59("qOpts").querySelectorAll(".opt").forEach(function(_0x0a55f8){var _0x0b279c=+_0x0a55f8.getAttribute("data-j");_0x0a55f8.disabled=true;if(_0x0b279c===_0xce9d5f[4])_0x0a55f8.classList.add("right");else if(_0x0b279c===_0x04b51b)_0x0a55f8.classList.add("wrong");});var _0x84135c=_0x355e59("qFb");_0x84135c.className="feedback show "+(_0xf5bab5?"ok":"no");_0x84135c.innerHTML='<b class="t">'+(_0xf5bab5?"✅ 答对了！":"❌ 答错了")+"</b>"+window.__dzExplain(_0xce9d5f,_0x04b51b,_0xf5bab5)+(_0xf5bab5?"":"<div class='muted' style='margin-top:9px'>已收进错题本，之后重做连续答对2次移出。</div>");_0x355e59("qPos").textContent="第 "+(_0xb0e102.pos+1)+" / "+_0xb0e102.list.length+" 题 · 已对 "+_0xb0e102.score+" 题";_0x355e59("qBar").style.width=(_0xb0e102.answers.filter(function(a){return a!=null;}).length/_0xb0e102.list.length*100)+"%";_0x355e59("prevQ").disabled=_0xb0e102.pos===0;_0x355e59("nextQ").disabled=false;}function _0xf5f7d2(){var _0xbcb30c=_0xb0e102.list[_0xb0e102.pos],_0xce9d5f=Q[_0xbcb30c];_0x355e59("qTag").textContent=_0x8d747c[_0xce9d5f[0]];_0x355e59("qTopic").textContent=(_0x12076b(_0xbcb30c)==="judge"?"判断题 · ":_0x12076b(_0xbcb30c)==="comp"?"综合探究 · ":"单选题 · ")+_0xce9d5f[1];_0x355e59("qPos").textContent="第 "+(_0xb0e102.pos+1)+" / "+_0xb0e102.list.length+" 题 · 已对 "+_0xb0e102.score+" 题";_0x355e59("qBar").style.width=(_0xb0e102.answers.filter(function(a){return a!=null;}).length/_0xb0e102.list.length*100)+"%";_0x355e59("qText").textContent=_0xf33e8e(_0xbcb30c);var _dzqi=_0x355e59("qImg");if(_dzqi)_dzqi.innerHTML=window.__dzQImg?window.__dzQImg(_0xce9d5f):"";var _0x84135c=_0x355e59("qFb");_0x84135c.className="feedback";_0x84135c.innerHTML="";_0x355e59("prevQ").disabled=_0xb0e102.pos===0;_0x355e59("nextQ").disabled=_0xb0e102.answers[_0xb0e102.pos]==null&&_0xb0e102.pos>=_0xb0e102.list.length-1;_0x355e59("nextQ").textContent=_0xb0e102.pos===_0xb0e102.list.length-1?"看结果 →":"下一题 →";var keys=["A","B","C","D"],_0x7665fd="";_0xce9d5f[3].forEach(function(_0x6581a5,_0x04b51b){_0x7665fd+='<button class="opt" data-j="'+_0x04b51b+'"><span class="k">'+keys[_0x04b51b]+"</span><span>"+_0x4e5b97(_0x6581a5)+"</span></button>";});_0x355e59("qOpts").innerHTML=_0x7665fd;_0x355e59("qOpts").querySelectorAll(".opt").forEach(function(_0x0a55f8){_0x0a55f8.addEventListener("click",function(){_0x22eefc(_0xbcb30c,+_0x0a55f8.getAttribute("data-j"));});});if(_0xb0e102.answers[_0xb0e102.pos]!=null)_0xdzPaintQ(_0xb0e102.answers[_0xb0e102.pos]);if(window.__dzQuizCard)window.__dzQuizCard(_0xb0e102);window.scrollTo(0,0);}function _0x22eefc(_0xbcb30c,_0x04b51b){if(_0xb0e102.answers[_0xb0e102.pos]!=null)return;_0xb0e102.answers[_0xb0e102.pos]=_0x04b51b;var _0xce9d5f=Q[_0xbcb30c],_0xf5bab5=(_0x04b51b===_0xce9d5f[4]);var _0x92c202=_0xe8c1fc(_0xbcb30c);_0x92c202.seen++;if(_0xf5bab5){_0x92c202.right++;_0xb0e102.score++;_0x92c202.streak=(_0x92c202.streak||0)+1;if(_0x92c202.streak>=2)_0x92c202.inWrong=false;}else{_0x92c202.wrong++;_0x92c202.streak=0;_0x92c202.inWrong=true;_0xb0e102.wrongList.push(_0xbcb30c);}_0x9c57ce();_0xdzPaintQ(_0x04b51b);}function _0x88d095(){_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizDone").classList.remove("hidden");var total=_0xb0e102.list.length;_0x355e59("doneScore").textContent=_0xb0e102.score+"/"+total;_0x355e59("doneAcc").textContent=total?Math.round(_0xb0e102.score/total*100)+"%":"–";_0x355e59("doneText").textContent=_0xb0e102.wrongList.length?"错了 "+_0xb0e102.wrongList.length+" 题，已经收进错题本。建议现在就重做一遍，趁热打铁。":"全部答对，保持这个状态！";_0x355e59("doneWrong").style.display=_0xb0e102.wrongList.length?"":"none";_0xa65cb2("quiz","刷题 "+total+" 题，答对 "+_0xb0e102.score+" 题"+(_0xb0e102.fromWrong?"（错题重做）":""));_0x6abbdc("quiz");_0x23fa49();_0x5854e2();}function _0x5854e2(){var list=_0x9401b9();_0x355e59("wrongCount").textContent=list.length?"（"+list.length+" 题待重做）":"";if(!list.length){_0x355e59("wrongList").innerHTML='<div class="empty">错题本是空的 🎉<br>去刷题吧，答错的题会自动收进来。</div>';return;}var keys=["A","B","C","D"],_0x7665fd="",_dzGroups={},_dzOrder=["it","tech","labour","music","art"];list.forEach(function(_0xbcb30c){var _0xce9d5f=Q[_0xbcb30c],_0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)],_dzKind=_0x12076b(_0xbcb30c),_dzKindName=_dzKind==="judge"?"判断题":_dzKind==="comp"?"综合大题":"单选题";if(!_dzGroups[_0xce9d5f[0]])_dzGroups[_0xce9d5f[0]]=[];_dzGroups[_0xce9d5f[0]].push('<div class="wrongitem" data-wrong-subj-item="'+_0xce9d5f[0]+'" data-wrong-type-item="'+_dzKind+'"><div class="q"><b>['+_0x8d747c[_0xce9d5f[0]]+" · "+_dzKindName+" · "+_0x4e5b97(_0xce9d5f[1])+"]</b> "+_0x4e5b97(_0xf33e8e(_0xbcb30c))+'</div>'+(window.__dzQImg?window.__dzQImg(_0xce9d5f):"")+'<div class="a">错过 '+_0x92c202.wrong+" 次 · 重做连续答对2次移出错题本</div>"+window.__dzExplain(_0xce9d5f,null,false)+"</div>");});var _dzFirst=true;_dzOrder.forEach(function(_dzSubj){var _dzItems=_dzGroups[_dzSubj];if(!_dzItems||!_dzItems.length)return;_0x7665fd+='<details class="wronggroup" data-wrong-group="'+_dzSubj+'"'+(_dzFirst?" open":"")+'><summary><span>'+_0x8d747c[_dzSubj]+'</span><span class="wronggroupnum" data-wrong-group-num>'+_dzItems.length+' 题</span></summary><div class="wronggroupbody">'+_dzItems.join("")+"</div></details>";_dzFirst=false;});_0x355e59("wrongList").innerHTML=_0x7665fd;}function _0x68e85a(){var _0xec95f2=_0x355e59("weekTable").querySelectorAll("tr[data-d]");_0xec95f2.forEach(function(_0x1d1754){if(+_0x1d1754.getAttribute("data-d")===_0x2d9d84.getDay())_0x1d1754.classList.add("today");});var _0xfadc5c=_0x9ba43c(_0x2d9d84),_0x7665fd="";_0x89eb01.forEach(function(_0x92c202,_0xbcb30c){_0x7665fd+='<div class="stage'+(_0xbcb30c===_0xfadc5c?" now":"")+'"><h3>'+_0x92c202.name+(_0xbcb30c===_0xfadc5c?'<span class="nowbadge">进行中</span>':"")+'</h3>'+'<div class="when">'+_0x92c202.from.replace(/-/g,".")+" — "+_0x92c202.to.replace(/-/g,".")+"</div><p>"+_0x92c202.desc+"</p></div>";});_0x355e59("stageList").innerHTML=_0x7665fd;}function _0x7242d4(name){["today","quiz","exam","wrong","rank","plan","my","stats","settings"].forEach(function(_0xfcdeea){_0x355e59("view-"+_0xfcdeea).classList.toggle("hidden",_0xfcdeea!==name);});_0x355e59("tabbar").querySelectorAll("button").forEach(function(_0x5aa4e9){_0x5aa4e9.classList.toggle("on",_0x5aa4e9.getAttribute("data-view")===name);});if(name==="today")_0x23fa49();if(name==="wrong")_0x5854e2();if(name==="exam")_0xcde509();if(name==="my")_0x027794();if(name==="stats")_0xa33851();window.scrollTo(0,0);}_0x355e59("tabbar").querySelectorAll("button").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){_0x7242d4(_0x5aa4e9.getAttribute("data-view"));});});_0x48625e("modeChips","data-mode",function(_0xfcdeea){selMode=_0xfcdeea;});_0x48625e("numChips","data-num",function(_0xfcdeea){selNum=+_0xfcdeea;});_0x355e59("startQuiz").addEventListener("click",_0xe1f478);window.__dzQuizJump=function(i){if(!_0xb0e102||i<0||i>=_0xb0e102.list.length)return;_0xb0e102.pos=i;_0xf5f7d2();};_0x355e59("nextQ").addEventListener("click",function(){if(!_0xb0e102)return;if(_0xb0e102.answers[_0xb0e102.pos]==null&&_0xb0e102.pos>=_0xb0e102.list.length-1)return;if(_0xb0e102.pos>=_0xb0e102.list.length-1)_0x88d095();else{_0xb0e102.pos++;_0xf5f7d2();}});_0x355e59("prevQ").addEventListener("click",function(){if(!_0xb0e102||_0xb0e102.pos<=0)return;_0xb0e102.pos--;_0xf5f7d2();});_0x355e59("quitQuiz").addEventListener("click",function(){var _n=_0xb0e102?_0xb0e102.answers.filter(function(a){return a!=null;}).length:0;if(_n>0){var _l=[],_a=[];_0xb0e102.list.forEach(function(qi,i){if(_0xb0e102.answers[i]!=null){_l.push(qi);_a.push(_0xb0e102.answers[i]);}});_0xb0e102.list=_l;_0xb0e102.answers=_a;_0x88d095();return;}_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");});_0x355e59("doneAgain").addEventListener("click",function(){_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");_0x355e59("startQuiz").click();});_0x355e59("doneWrong").addEventListener("click",function(){_0x2c7a3b(_0x623b5d(_0xb0e102.wrongList.slice()),true);});_0x355e59("redoWrong").addEventListener("click",function(){_0x2c7a3b(_0x623b5d(_0x9401b9(window.__dzWrongSubj||"all",window.__dzWrongType||"all")),true);});_0x355e59("goTodayQuiz").addEventListener("click",function(){_0x146872=[_0x473536[_0x2d9d84.getDay()].subj];_0x84e2d9();_0x7242d4("quiz");_0xd941b6("已选好今天的科目，点「开始刷题」");});var _0x76c1f0=["it","tech","music","art","labour"];var _0xa46361={it:90,tech:60,music:45,art:45,labour:60};var _0x1cc6bd={single:{it:17,tech:13,music:9,art:9,labour:12},judge:{it:3,tech:2,music:1,art:1,labour:3},comp:{it:2,tech:1,music:1,art:1,labour:1}};var _0x87ff8f={single:"单项选择题",judge:"判断题",comp:"综合探究题"};var _0x6fb8b9={single:180,judge:30,comp:90};var _0x63a243=9000;var _0xdabc06=null;var _0x2cf373="wrong";function _0xc7c373(setId){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){if(_0x957b59(_0xbcb30c)===setId)list.push(_0xbcb30c);});return list;}function _0x34e275(){var items=[];["single","judge"].forEach(function(kind){_0x76c1f0.forEach(function(subj){var _0x6b3dcf=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){if(_0xce9d5f[0]===subj&&_0x12076b(_0xbcb30c)===kind)_0x6b3dcf.push(_0xbcb30c);});_0x623b5d(_0x6b3dcf);_0x6b3dcf.slice(0,_0x1cc6bd[kind][subj]).forEach(function(qi){items.push({kind:kind,subj:subj,qi:qi,score:3});});});});window.__dzOpen.pickAll(_0x76c1f0,_0x1cc6bd.comp,_0x623b5d).forEach(function(it){items.push(it);});return items;}function _0xb7396c(_0x01843a){_0x01843a=Math.max(0,Math.round(_0x01843a));var _0x989d1e=Math.floor(_0x01843a/3600),_0x3518c0=Math.floor(_0x01843a%3600/60),_0x92c202=_0x01843a%60;var _0x053ee6=(_0x3518c0<10?"0":"")+_0x3518c0,ss=(_0x92c202<10?"0":"")+_0x92c202;return _0x989d1e>0?_0x989d1e+":"+_0x053ee6+":"+ss:_0x053ee6+":"+ss;}function _0x4fc7b6(_0x01843a){_0x01843a=Math.round(_0x01843a);if(_0x01843a<60)return _0x01843a+"秒";var _0x3518c0=Math.floor(_0x01843a/60),_0x92c202=_0x01843a%60;if(_0x3518c0<60)return _0x3518c0+"分钟"+(_0x92c202?_0x92c202+"秒":"");return Math.floor(_0x3518c0/60)+"小时"+(_0x3518c0%60)+"分钟";}function _0x18e95a(_0x320944,_0xfbf8a8){if(_0x320944.kind==="comp")return window.__dzOpen.isAnswered(_0x320944,_0xfbf8a8);return _0xfbf8a8!==null;}function _0x5994bc(_0x320944,_0xfbf8a8){if(_0x320944.kind!=="comp")return false;return window.__dzOpen.isPartial(_0x320944,_0xfbf8a8);}function _0x349426(){var answered=0,flagged=0,partial=0;_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){if(_0x18e95a(_0x320944,_0xdabc06.answers[_0xbcb30c]))answered++;else if(_0x5994bc(_0x320944,_0xdabc06.answers[_0xbcb30c]))partial++;if(_0xdabc06.flags[_0xbcb30c])flagged++;});return{answered:answered,partial:partial,unanswered:_0xdabc06.items.length-answered-partial,flagged:flagged};}function _0xf0e071(){if(Q.length<76||!window.__dzOpen.bank.length){_0xd941b6("题库还没同步好，先联网点「同步云端题库」再开始整卷");return;}var items=_0x34e275();_0xdabc06={items:items,answers:items.map(function(it){return it.kind==="comp"?window.__dzOpen.emptyAnswers(it):null;}),flags:{},pos:0,startedAt:Date.now(),limit:_0x63a243,timerId:null,submitted:false,result:null,warned:{}};_0x355e59("examSetup").classList.add("hidden");_0x355e59("examResult").classList.add("hidden");_0x355e59("examPlay").classList.remove("hidden");_0x355e59("answerCard").classList.add("hidden");_0x355e59("examTimeLabel").textContent=_0x63a243>0?"剩余时间":"已用时间（不限时）";_0x7242d4("exam");_0x0439d4();_0x373395();_0xdabc06.timerId=setInterval(_0x373395,1000);_0xd941b6(_0x63a243>0?"考试开始，共76题，"+Math.round(_0x63a243/60)+"分钟":"学习模式开始，共76题，不限时");}function _0x373395(){if(!_0xdabc06||_0xdabc06.submitted)return;var _0xa67761=(Date.now()-_0xdabc06.startedAt)/1000;var _0x4ee148=_0x355e59("examTime");if(_0xdabc06.limit>0){var _0x4a964a=_0xdabc06.limit-_0xa67761;_0x4ee148.firstChild.nodeValue=_0xb7396c(_0x4a964a);_0x4ee148.classList.toggle("warn",_0x4a964a<600);if(_0x4a964a<=1800&&_0x4a964a>600&&!_0xdabc06.warned.m30){_0xdabc06.warned.m30=true;_0xd941b6("还剩30分钟，注意节奏");}if(_0x4a964a<=600&&_0x4a964a>0&&!_0xdabc06.warned.m10){_0xdabc06.warned.m10=true;_0xd941b6("还剩10分钟，先补未答题");}if(_0x4a964a<=0){_0xd941b6("时间到，自动交卷");_0x280a50(true);}}else{_0x4ee148.firstChild.nodeValue=_0xb7396c(_0xa67761);_0x4ee148.classList.remove("warn");}}function _0xe06e28(){if(_0xdabc06&&_0xdabc06.timerId){clearInterval(_0xdabc06.timerId);_0xdabc06.timerId=null;}}function _0x85caa0(qi,_0xabb53e,_0x29e469){var keys=["A","B","C","D"],_0x7665fd='<div class="opts">';Q[qi][3].forEach(function(_0x6581a5,_0x04b51b){_0x7665fd+='<button class="opt'+(_0xabb53e===_0x04b51b?" sel":"")+'" '+_0x29e469+'="'+_0x04b51b+'"><span class="k">'+keys[_0x04b51b]+"</span><span>"+_0x4e5b97(_0x6581a5)+"</span></button>";});return _0x7665fd+"</div>";}function _0x0439d4(){var _0x320944=_0xdabc06.items[_0xdabc06.pos];var _0xfbf8a8=_0xdabc06.answers[_0xdabc06.pos];_0x355e59("eTag").textContent=_0x8d747c[_0x320944.subj];_0x355e59("eTopic").textContent=_0x87ff8f[_0x320944.kind]+" · "+_0x320944.score+"分"+(_0x320944.kind==="comp"?"（开放大题，自己写）":"");_0x355e59("ePos").textContent="第 "+(_0xdabc06.pos+1)+" / "+_0xdabc06.items.length+" 题";var _0xca3bb8=_0x349426();_0x355e59("eBar").style.width=(_0xca3bb8.answered/_0xdabc06.items.length*100)+"%";_0x355e59("examProg").innerHTML="已答完 <b>"+_0xca3bb8.answered+"</b> / "+_0xdabc06.items.length+" 题"+(_0xca3bb8.partial?" · 部分答 "+_0xca3bb8.partial+" 题":"")+"<br>未答 "+_0xca3bb8.unanswered+" 题 · 标记 "+_0xca3bb8.flagged+" 题";var _0x7665fd="";if(_0x320944.kind==="comp"){_0x7665fd+=window.__dzOpen.renderHTML(_0x320944,_0xfbf8a8);}else{_0x7665fd+='<div class="qtext">'+_0x4e5b97(Q[_0x320944.qi][2])+"</div>"+(window.__dzQImg?window.__dzQImg(Q[_0x320944.qi]):"")+_0x85caa0(_0x320944.qi,_0xfbf8a8,"data-j");}_0x355e59("eBody").innerHTML=_0x7665fd;if(_0x320944.kind==="comp")window.__dzOpen.bind(_0x355e59("eBody"),_0x320944,_0xfbf8a8);_0x355e59("eBody").querySelectorAll(".opt").forEach(function(_0x0a55f8){_0x0a55f8.addEventListener("click",function(){var _0x04b51b=+_0x0a55f8.getAttribute("data-j");if(_0x320944.kind==="comp"){var _0xfadc5c=+_0x0a55f8.getAttribute("data-sub");_0xdabc06.answers[_0xdabc06.pos][_0xfadc5c]=(_0xdabc06.answers[_0xdabc06.pos][_0xfadc5c]===_0x04b51b?null:_0x04b51b);}else{_0xdabc06.answers[_0xdabc06.pos]=(_0xdabc06.answers[_0xdabc06.pos]===_0x04b51b?null:_0x04b51b);}_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();});});_0x355e59("prevE").disabled=_0xdabc06.pos===0;_0x355e59("nextE").textContent=_0xdabc06.pos===_0xdabc06.items.length-1?"最后一题":"下一题 →";_0x355e59("nextE").disabled=_0xdabc06.pos===_0xdabc06.items.length-1;var _0x2afb6f=_0x355e59("flagE");var flagged=!!_0xdabc06.flags[_0xdabc06.pos];_0x2afb6f.classList.toggle("on",flagged);_0x2afb6f.textContent=flagged?"🚩 已标记（点取消）":"🚩 标记";}function _0xcb1967(){var _0x99c736=[["单项选择题（1—60）",0,60],["判断题（61—70）",60,70],["综合探究题（71—76）",70,76]];var _0x7665fd="";_0x99c736.forEach(function(_0x01843a){_0x7665fd+="<h3>"+_0x01843a[0]+'</h3><div class="acard">';for(var _0xbcb30c=_0x01843a[1];_0xbcb30c<_0x01843a[2]&&_0xbcb30c<_0xdabc06.items.length;_0xbcb30c++){var _0x320944=_0xdabc06.items[_0xbcb30c],_0xfbf8a8=_0xdabc06.answers[_0xbcb30c];var _0xb82c8f="";if(_0x18e95a(_0x320944,_0xfbf8a8))_0xb82c8f+=" answered";else if(_0x5994bc(_0x320944,_0xfbf8a8))_0xb82c8f+=" partial";if(_0xbcb30c===_0xdabc06.pos)_0xb82c8f+=" current";_0x7665fd+='<button class="'+_0xb82c8f.trim()+'" data-go="'+_0xbcb30c+'" aria-label="第'+(_0xbcb30c+1)+'题">'+(_0xbcb30c+1)+(_0xdabc06.flags[_0xbcb30c]?'<span class="dot"></span>':"")+"</button>";}_0x7665fd+="</div>";});_0x7665fd+='<p class="legend">绿色=已答完，浅色黄框=综合探究只答了一部分，灰色=未答，右上角小圆点=已标记。点题号直接跳过去。</p>';_0x355e59("answerCard").innerHTML=_0x7665fd;_0x355e59("answerCard").querySelectorAll("[data-go]").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){_0xdabc06.pos=+_0x5aa4e9.getAttribute("data-go");_0x0439d4();_0xcb1967();window.scrollTo(0,0);});});}function _0x97b069(qi,_0xfd7ade){var _0xf5bab5=_0xfd7ade!==null&&_0xfd7ade===Q[qi][4];var _0x92c202=_0xe8c1fc(qi);_0x92c202.seen++;if(_0xf5bab5){_0x92c202.right++;_0x92c202.streak=(_0x92c202.streak||0)+1;if(_0x92c202.streak>=2)_0x92c202.inWrong=false;}else{_0x92c202.wrong++;_0x92c202.streak=0;_0x92c202.inWrong=true;}return _0xf5bab5;}function _0x280a50(auto){if(!_0xdabc06||_0xdabc06.submitted)return;_0xdabc06.submitted=true;_0xe06e28();_0x355e59("examModal").classList.add("hidden");var duration=(Date.now()-_0xdabc06.startedAt)/1000;if(_0xdabc06.limit>0)duration=Math.min(duration,_0xdabc06.limit);var result={total:0,subj:{},type:{single:0,judge:0,comp:0},correctSubs:0,totalSubs:0,unansweredSubs:0,wrongQis:[],duration:duration,auto:!!auto};_0x76c1f0.forEach(function(_0x0355e9){result.subj[_0x0355e9]=0;});_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){var _0xfbf8a8=_0xdabc06.answers[_0xbcb30c];if(_0x320944.kind==="comp"){var _g=window.__dzOpen.localGrade(_0x320944,_0xfbf8a8);_0x320944._grade=_g;result.total+=_g.score;result.subj[_0x320944.subj]+=_g.score;result.type.comp+=_g.score;_g.subs.forEach(function(sg){result.totalSubs++;if(sg.empty)result.unansweredSubs++;if(sg.score>=sg.points)result.correctSubs++;});}else{result.totalSubs++;if(_0xfbf8a8===null)result.unansweredSubs++;if(_0x97b069(_0x320944.qi,_0xfbf8a8)){result.total+=3;result.subj[_0x320944.subj]+=3;result.type[_0x320944.kind]+=3;result.correctSubs++;}else result.wrongQis.push(_0x320944.qi);}});_0xdabc06.result=result;var now=new Date();try{window.__dzLastExam={ts:now.getTime(),total:result.total,items:_0xdabc06.items,answers:_0xdabc06.answers};}catch(_e){}_0x3888ab.exams.push({ts:now.getTime(),date:_0x3694a0(now)+" "+(now.getHours()<10?"0":"")+now.getHours()+":"+(now.getMinutes()<10?"0":"")+now.getMinutes(),total:result.total,subj:result.subj,type:result.type,duration:Math.round(duration),limit:_0xdabc06.limit});if(_0x3888ab.exams.length>50)_0x3888ab.exams=_0x3888ab.exams.slice(-50);_0xa65cb2("exam","整卷模拟 "+result.total+" 分，用时 "+_0x4fc7b6(duration));_0x9c57ce();_0x896c03();_0x23fa49();_0x5854e2();_0xcde509();_0x355e59("examPlay").classList.add("hidden");_0x355e59("examResult").classList.remove("hidden");_0x7242d4("exam");_0xd941b6(auto?"时间到已交卷，得分 "+result.total+" 分":"交卷完成，得分 "+result.total+" 分");window.__dzOpen.gradeAll(_0xdabc06,{save:_0x9c57ce,rerender:_0x896c03,toast:_0xd941b6,data:_0x3888ab});}function _0xfb924d(total){if(total>=240)return"很稳，保持手感，重点抠错题就行";if(total>=210)return"不错，再把弱科补一补还能往上走";if(total>=180)return"过半了，看下面哪科丢分最多，先补它";if(total>=150)return"基础还有缺口，按逐题讲解一科一科补";return"别灰心，先回到刷题补基础，再回来模考";}function _0x9e3fd0(_0x66e06d){var _0x7665fd="";_0x66e06d.forEach(function(_0x30c25b){var _0x3ff7ef=_0x30c25b[2]?Math.round(_0x30c25b[1]/_0x30c25b[2]*100):0;_0x7665fd+='<div class="scorerow"><span class="name">'+_0x30c25b[0]+'</span><span class="bar"><i style="width:'+_0x3ff7ef+'%"></i></span><span class="val"><b>'+_0x30c25b[1]+"</b> / "+_0x30c25b[2]+"分</span></div>";});return _0x7665fd;}function _0x896c03(){var _0x1d1754=_0xdabc06.result;_0x355e59("rTotal").textContent=_0x1d1754.total;_0x355e59("rComment").textContent=_0xfb924d(_0x1d1754.total);_0x355e59("rMeta").textContent="用时 "+_0x4fc7b6(_0x1d1754.duration)+(_0xdabc06.limit>0?" / "+Math.round(_0xdabc06.limit/60)+"分钟":"（不限时）")+" · 答对 "+_0x1d1754.correctSubs+" / "+_0x1d1754.totalSubs+" 个小题 · 未答 "+_0x1d1754.unansweredSubs+" 个小题"+(_0x1d1754.wrongQis.length?" · 错题 "+_0x1d1754.wrongQis.length+" 道已进错题本":" · 全部答对");_0x355e59("rSubj").innerHTML=_0x9e3fd0(_0x76c1f0.map(function(_0x0355e9){return[_0x8d747c[_0x0355e9],_0x1d1754.subj[_0x0355e9],_0xa46361[_0x0355e9]];}));_0x355e59("rType").innerHTML=_0x9e3fd0([["单项选择题",_0x1d1754.type.single,180],["判断题",_0x1d1754.type.judge,30],["综合探究题",_0x1d1754.type.comp,90]]);_0x355e59("rRedoWrong").style.display=_0x1d1754.wrongQis.length?"":"none";_0x2cf373=_0x1d1754.wrongQis.length?"wrong":"all";_0x355e59("reviewChips").querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.classList.toggle("on",_0xca3bb8.getAttribute("data-review")===_0x2cf373);});_0xd32f41();}function _0x8ec9c7(qi,_0xfd7ade){var keys=["A","B","C","D"];if(_0xfd7ade===null)return"未答";return keys[_0xfd7ade]+". "+Q[qi][3][_0xfd7ade];}function _0x258f2a(qi,_0xfd7ade){var keys=["A","B","C","D"];var _0xf5bab5=_0xfd7ade!==null&&_0xfd7ade===Q[qi][4];var _0x2276d4=_0xfd7ade===null?'<span class="badge blank">未答</span>':(_0xf5bab5?'<span class="badge ok">答对</span>':'<span class="badge no">答错</span>');return'<div class="ansline">你的答案：<b>'+_0x4e5b97(_0x8ec9c7(qi,_0xfd7ade))+"</b>　正确答案：<b>"+keys[Q[qi][4]]+". "+_0x4e5b97(Q[qi][3][Q[qi][4]])+"</b>"+_0x2276d4+"</div>"+window.__dzExplain(Q[qi],_0xfd7ade,_0xf5bab5,true);}function _0xd6b638(_0x320944,_0xfbf8a8){if(_0x320944.kind==="comp")return !!(_0x320944._grade&&_0x320944._grade.score>=15);return _0xfbf8a8!==null&&_0xfbf8a8===Q[_0x320944.qi][4];}function _0xd32f41(){var _0x7665fd="",_0x6b10ee=0;_0x76c1f0.forEach(function(subj){var _0xd9099e="";_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){if(_0x320944.subj!==subj)return;var _0xfbf8a8=_0xdabc06.answers[_0xbcb30c];var _0x31e2ff=_0xd6b638(_0x320944,_0xfbf8a8);if(_0x2cf373==="wrong"&&(_0x31e2ff||_0x320944.kind==="comp"))return;/* 只看错题只含客观错题，大题在全部题目里看 */_0x6b10ee++;_0xd9099e+='<div class="reviewitem '+(_0x31e2ff?"good":"bad")+'">';_0xd9099e+='<div class="rmeta">第 '+(_0xbcb30c+1)+" 题 · "+_0x87ff8f[_0x320944.kind]+" · "+_0x320944.score+"分</div>";if(_0x320944.kind==="comp"){_0xd9099e+=window.__dzOpen.reviewHTML(_0x320944,_0xfbf8a8);}else{_0xd9099e+='<div class="qtext">'+_0x4e5b97(Q[_0x320944.qi][2])+"</div>"+(window.__dzQImg?window.__dzQImg(Q[_0x320944.qi]):"")+_0x258f2a(_0x320944.qi,_0xfbf8a8);}_0xd9099e+="</div>";});if(_0xd9099e)_0x7665fd+="<h3>"+_0x8d747c[subj]+"</h3>"+_0xd9099e;});if(!_0x6b10ee)_0x7665fd='<div class="empty">没有错题，全部答对 🎉<br>点「全部题目」可以回看整张卷的解析。</div>';_0x355e59("rReview").innerHTML=_0x7665fd;}function _0xcde509(){var _0x8a8fca=_0x355e59("examHistory");if(!_0x8a8fca)return;var list=_0x3888ab.exams||[];if(!list.length){_0x8a8fca.innerHTML='<div class="empty">还没做过整卷模拟。<br>做完一套，这里会记录每次成绩，看进步趋势。</div>';return;}var _0x6c4977=0,_0x621a97=0;list.forEach(function(_0x2d2b6c){if(_0x2d2b6c.total>_0x6c4977)_0x6c4977=_0x2d2b6c.total;_0x621a97+=_0x2d2b6c.total;});var _0x7665fd='<div class="grid" style="grid-template-columns:repeat(3,1fr)">'+'<div class="stat"><b>'+list.length+'</b><span>模拟次数</span></div>'+'<div class="stat"><b>'+_0x6c4977+'</b><span>最高分 / 300</span></div>'+'<div class="stat"><b>'+Math.round(_0x621a97/list.length)+'</b><span>平均分</span></div></div>';var _0xdfff6a=list.slice(-8);_0x7665fd+='<div class="trend">';_0xdfff6a.forEach(function(_0x2d2b6c){var _0x4d5f3f=new Date(_0x2d2b6c.ts);var _0x989d1e=Math.max(5,Math.round(_0x2d2b6c.total/300*72));_0x7665fd+='<div class="col"><b>'+_0x2d2b6c.total+'</b><i style="height:'+_0x989d1e+'px"></i><span>'+(_0x4d5f3f.getMonth()+1)+"/"+_0x4d5f3f.getDate()+"</span></div>";});_0x7665fd+="</div>";list.slice(-5).reverse().forEach(function(_0x2d2b6c){_0x7665fd+='<div class="histrow"><span>'+_0x4e5b97(_0x2d2b6c.date)+'</span><span class="r"><b>'+_0x2d2b6c.total+" 分</b> · 用时 "+_0x4fc7b6(_0x2d2b6c.duration)+(_0x2d2b6c.limit>0?"":" · 不限时")+"</span></div>";});_0x7665fd+='<div class="row"><button class="btn ghost small" id="clearExamHistory">清空记录</button></div>';_0x8a8fca.innerHTML=_0x7665fd;var _0xfb8f2a=_0x355e59("clearExamHistory"),_0x6c2cfa=false;_0xfb8f2a.addEventListener("click",function(){if(!_0x6c2cfa){_0x6c2cfa=true;_0xfb8f2a.textContent="再点一次确认清空";return;}_0x3888ab.exams=[];_0x9c57ce();_0xcde509();_0xd941b6("成绩记录已清空");});}_0x48625e("limitChips","data-limit",function(_0xfcdeea){_0x63a243=+_0xfcdeea;});_0x355e59("startExam").addEventListener("click",_0xf0e071);_0x355e59("goExam").addEventListener("click",function(){_0x7242d4("exam");});_0x355e59("prevE").addEventListener("click",function(){if(_0xdabc06.pos>0){_0xdabc06.pos--;_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();window.scrollTo(0,0);}});_0x355e59("nextE").addEventListener("click",function(){if(_0xdabc06.pos<_0xdabc06.items.length-1){_0xdabc06.pos++;_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();window.scrollTo(0,0);}});_0x355e59("flagE").addEventListener("click",function(){_0xdabc06.flags[_0xdabc06.pos]=!_0xdabc06.flags[_0xdabc06.pos];_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();});_0x355e59("toggleCard").addEventListener("click",function(){var _0x37e725=_0x355e59("answerCard");_0x37e725.classList.toggle("hidden");if(!_0x37e725.classList.contains("hidden"))_0xcb1967();});_0x355e59("submitExamBtn").addEventListener("click",function(){var _0xca3bb8=_0x349426();_0x355e59("examModalText").textContent=(_0xca3bb8.unanswered+_0xca3bb8.partial)>0?"还有 "+(_0xca3bb8.unanswered+_0xca3bb8.partial)+" 题没答完（未答 "+_0xca3bb8.unanswered+" 题、部分答 "+_0xca3bb8.partial+" 题，标记了 "+_0xca3bb8.flagged+" 题）。未答的题按答错计分，并会收进错题本。确定交卷吗？":"76题全部答完（标记了 "+_0xca3bb8.flagged+" 题）。交卷后立刻出分并逐题讲解。";_0x355e59("examModal").classList.remove("hidden");});_0x355e59("examModalCancel").addEventListener("click",function(){_0x355e59("examModal").classList.add("hidden");});_0x355e59("examModalOk").addEventListener("click",function(){_0x280a50(false);});_0x355e59("examModalQuit").addEventListener("click",function(){_0xe06e28();_0xdabc06=null;_0x355e59("examModal").classList.add("hidden");_0x355e59("examPlay").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0xcde509();window.scrollTo(0,0);_0xd941b6("已放弃本卷，不计成绩");});_0x355e59("rAgain").addEventListener("click",_0xf0e071);_0x355e59("rHome").addEventListener("click",function(){_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0xcde509();window.scrollTo(0,0);});_0x355e59("rRedoWrong").addEventListener("click",function(){if(_0xdabc06&&_0xdabc06.result&&_0xdabc06.result.wrongQis.length){var list=_0x623b5d(_0xdabc06.result.wrongQis.slice());_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0x2c7a3b(list,true);}});_0x48625e("reviewChips","data-review",function(_0xfcdeea){_0x2cf373=_0xfcdeea;_0xd32f41();});var _0x4a59b6="register";function _0x5800a3(){return Object.keys(_0x9ae30d.users).length>0;}function _0x1249d5(){return!!(legacyData&&(Object.keys(legacyData.stats).length||Object.keys(legacyData.checks).length||legacyData.exams.length));}function _0x3a2afd(_0x7b6083){_0x4a59b6=_0x7b6083;_0x355e59("authErr").textContent="";_0x355e59("authPw").value="";_0x355e59("authPw2").value="";if(_0x7b6083==="register"){_0x355e59("gateTitle").textContent="注册账号";_0x355e59("gateSub").textContent=(!_0x5800a3()&&_0x1249d5())?"检测到你之前的学习进度，填账号和密码注册后会自动绑到这个账号。":"填账号和密码就能注册。用户名、头像和安全问题进软件后想改再改。";_0x355e59("authPw2Wrap").classList.add("hidden");_0x355e59("authMain").textContent="注册";_0x355e59("authSwitch").textContent="去登录";_0x355e59("authSwitch").style.display="";}else{_0x355e59("gateTitle").textContent="登录";_0x355e59("gateSub").textContent="登录云端账号继续学习，换手机也能恢复你的刷题、错题、模拟成绩和打卡。";_0x355e59("authPw2Wrap").classList.add("hidden");_0x355e59("authMain").textContent="登录";_0x355e59("authSwitch").textContent="去注册";_0x355e59("authSwitch").style.display="";if(_0x9ae30d.lastUser&&_0x9ae30d.lastUser!=="__guest__")_0x355e59("authUser").value=_0x9ae30d.lastUser;else if(_0x355e59("authUser").value==="__guest__")_0x355e59("authUser").value="";}}function _0xeedafd(_0x6668cf){_0x355e59("authErr").textContent=_0x6668cf;}function _0x3af29a(username){_0x000bc7=username;_0x9ae30d.lastUser=username;_0x3888ab=_0xd729e2(_0x9ae30d.users[username].data);_0x9ae30d.users[username].data=_0x3888ab;_0x0464bc();_0x355e59("authGate").classList.add("hidden");_0x355e59("authPw").value="";_0x355e59("authPw2").value="";_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();_0x7242d4("today");}function _0xee3d01(){var username=_0x355e59("authUser").value.trim();var _0x0a4f8f=_0x355e59("authPw").value;if(!/^[\u4e00-\u9fa5A-Za-z0-9_]{2,16}$/.test(username)||username==="__proto__"){_0xeedafd("用户名要2—16个字，只能用中文、字母、数字和下划线。");return;}if(_0x0a4f8f.length<4){_0xeedafd("密码至少6位。");return;}if(_0x4a59b6==="register"){if(Object.prototype.hasOwnProperty.call(_0x9ae30d.users,username)){_0xeedafd("这个用户名已经注册过了，换一个，或者去登录。");return;}var salt=_0x442cd0();var data=(!_0x5800a3()&&legacyData)?legacyData:_0xca4a45();_0x9ae30d.users[username]={salt:salt,hash:_0xd53ca6(salt,_0x0a4f8f),createdAt:Date.now(),data:_0xd729e2(data)};_0x0464bc();if(legacyData){try{localStorage.removeItem(_0x452e81);}catch(_0x2d2b6c){}legacyData=null;}_0x3af29a(username);_0xd941b6("注册成功，欢迎 "+username+" 🎉");}else{var _0x15900a=_0x9ae30d.users[username];if(!_0x15900a){_0xeedafd("没有这个账号，检查用户名，或者注册一个。");return;}if(_0xd53ca6(_0x15900a.salt,_0x0a4f8f)!==_0x15900a.hash){_0xeedafd("密码不对，再试一次。");return;}_0x3af29a(username);_0xd941b6("欢迎回来，"+username);}}_0x355e59("authMain").addEventListener("click",_0xee3d01);_0x355e59("authSwitch").addEventListener("click",function(){_0x3a2afd(_0x4a59b6==="register"?"login":"register");});["authUser","authPw","authPw2"].forEach(function(_0x81900e){_0x355e59(_0x81900e).addEventListener("keydown",function(_0x2d2b6c){if(_0x2d2b6c.key==="Enter")_0xee3d01();});});_0x355e59("logoutBtn").addEventListener("click",function(){_0x9c57ce();_0xe06e28();_0xdabc06=null;_0xb0e102=null;_0x000bc7=null;_0x3888ab=_0xca4a45();_0x355e59("examPlay").classList.add("hidden");_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");_0x355e59("authGate").classList.remove("hidden");_0x3a2afd("login");_0xd941b6("已退出登录，数据都保存在账号里");});function _0x757ef2(){var _0x9b7bec={};Object.keys(_0x3888ab.checks||{}).forEach(function(_0x0355e9){if(_0x3888ab.checks[_0x0355e9]&&_0x3888ab.checks[_0x0355e9].some(Boolean))_0x9b7bec[_0x0355e9]=true;});(_0x3888ab.exams||[]).forEach(function(_0x2d2b6c){_0x9b7bec[_0x363791(new Date(_0x2d2b6c.ts))]=true;});(_0x3888ab.history||[]).forEach(function(_0x989d1e){_0x9b7bec[_0x363791(new Date(_0x989d1e.ts))]=true;});return _0x9b7bec;}function _0x35c45a(){var _0x9b7bec=_0x757ef2();var _0x4d5f3f=new Date();_0x4d5f3f.setHours(0,0,0,0);if(!_0x9b7bec[_0x363791(_0x4d5f3f)])_0x4d5f3f.setDate(_0x4d5f3f.getDate()-1);var _0x0832a7=0;while(_0x9b7bec[_0x363791(_0x4d5f3f)]){_0x0832a7++;_0x4d5f3f.setDate(_0x4d5f3f.getDate()-1);}return _0x0832a7;}function _0x027794(){if(!_0x000bc7)return;var _0x15900a=_0x9ae30d.users[_0x000bc7];_0x355e59("myAvatar").textContent=_0x000bc7.slice(0,1);_0x355e59("myName").textContent=_0x000bc7;_0x355e59("mySince").textContent=_0x15900a&&_0x15900a.createdAt?("注册于 "+_0x3694a0(new Date(_0x15900a.createdAt))+" · 云端同步已开启"):"云端同步已开启";var seen=0,right=0,done=0,wrong=0;var _0xa439c9={};Object.keys(_0x8d747c).forEach(function(_0x0355e9){_0xa439c9[_0x0355e9]={done:0,seen:0,right:0};});Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(!_0x92c202||!_0x92c202.seen)return;done++;seen+=_0x92c202.seen;right+=_0x92c202.right;if(_0x92c202.inWrong)wrong++;_0xa439c9[_0xce9d5f[0]].done++;_0xa439c9[_0xce9d5f[0]].seen+=_0x92c202.seen;_0xa439c9[_0xce9d5f[0]].right+=_0x92c202.right;});var exams=_0x3888ab.exams||[];var _0x6c4977=exams.length?Math.max.apply(null,exams.map(function(_0x2d2b6c){return _0x2d2b6c.total;})):null;var _0x607aa0=Object.keys(_0x757ef2()).length;_0x355e59("myStats").innerHTML='<div class="stat"><b>'+seen+'</b><span>答题总数（次）</span></div>'+'<div class="stat"><b>'+(seen?Math.round(right/seen*100)+"%":"–")+'</b><span>总正确率</span></div>'+'<div class="stat"><b>'+_0x35c45a()+' 天</b><span>连续学习</span></div>'+'<div class="stat"><b>'+(_0x6c4977===null?"–":_0x6c4977)+'</b><span>模拟最高分</span></div>'+'<div class="stat"><b>'+done+'</b><span>做过的题目</span></div>'+'<div class="stat"><b>'+wrong+'</b><span>错题待重做</span></div>'+'<div class="stat"><b>'+exams.length+'</b><span>模拟次数</span></div>'+'<div class="stat"><b>'+_0x607aa0+' 天</b><span>累计学习天数</span></div>';var _0x7665fd="";Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x30c25b=_0xa439c9[_0x0355e9];_0x7665fd+='<div class="subjrow"><span>'+_0x8d747c[_0x0355e9]+'</span><span class="r">做过 '+_0x30c25b.done+" 题"+(_0x30c25b.seen?" · 正确率 "+Math.round(_0x30c25b.right/_0x30c25b.seen*100)+"%":" · 还没做过")+"</span></div>";});_0x355e59("mySubj").innerHTML=_0x7665fd;if(!exams.length){_0x355e59("myExams").innerHTML='<div class="empty">还没做过整卷模拟，去「试卷」页做一套吧。</div>';}else{var _0x9d48f1="";exams.slice(-10).reverse().forEach(function(_0x2d2b6c){_0x9d48f1+='<div class="histrow"><span>'+_0x4e5b97(_0x2d2b6c.date)+'</span><span class="r"><b>'+_0x2d2b6c.total+" 分</b> · 用时 "+_0x4fc7b6(_0x2d2b6c.duration)+"</span></div>";});_0x355e59("myExams").innerHTML=_0x9d48f1;}var _0xc47ff6=(_0x3888ab.history||[]).slice(-15).reverse();if(!_0xc47ff6.length){_0x355e59("myHistory").innerHTML='<div class="empty">还没有动态。刷完一组题或做完一套卷，这里会记下来。</div>';}else{var _0xa06515="";_0xc47ff6.forEach(function(_0x989d1e){var _0x4d5f3f=new Date(_0x989d1e.ts);var _0xaff0d6=_0x3694a0(_0x4d5f3f)+" "+(_0x4d5f3f.getHours()<10?"0":"")+_0x4d5f3f.getHours()+":"+(_0x4d5f3f.getMinutes()<10?"0":"")+_0x4d5f3f.getMinutes();_0xa06515+='<div class="histrow"><span>'+(_0x989d1e.type==="exam"?"📝 ":"✏️ ")+_0x4e5b97(_0x989d1e.detail)+'</span><span class="r">'+_0xaff0d6+"</span></div>";});_0x355e59("myHistory").innerHTML=_0xa06515;}}var _0xb1dc75="https://abacus.jasoncameron.dev";var _0x4a9a50="xiaochuan-danzhao";var _0x777e1f={opens:null,quiz:null};function _0x6abbdc(key){try{fetch(_0xb1dc75+"/hit/"+_0x4a9a50+"/"+key,{cache:"no-store"}).then(function(_0x1d1754){return _0x1d1754.json();}).then(function(_0x4d5f3f){if(_0x4d5f3f&&typeof _0x4d5f3f.value==="number")_0x777e1f[key]=_0x4d5f3f.value;}).catch(function(){});}catch(_0x2d2b6c){}}function _0xeaf26e(key){return new Promise(function(_0x7c776c){var done=false;var _0xc6517c=setTimeout(function(){if(!done){done=true;_0x7c776c(null);}},6000);try{fetch(_0xb1dc75+"/get/"+_0x4a9a50+"/"+key,{cache:"no-store"}).then(function(_0x1d1754){if(_0x1d1754.status===404)return{value:0};if(!_0x1d1754.ok)throw new Error("http "+_0x1d1754.status);return _0x1d1754.json();}).then(function(_0x4d5f3f){if(done)return;done=true;clearTimeout(_0xc6517c);_0x7c776c(_0x4d5f3f&&typeof _0x4d5f3f.value==="number"?_0x4d5f3f.value:null);}).catch(function(){if(!done){done=true;clearTimeout(_0xc6517c);_0x7c776c(null);}});}catch(_0x2d2b6c){if(!done){done=true;clearTimeout(_0xc6517c);_0x7c776c(null);}}});}function _0xa33851(){var seen=0,right=0;Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.seen){seen+=_0x92c202.seen;right+=_0x92c202.right;}});_0x355e59("statLocalTotal").textContent=seen;_0x355e59("statLocalAcc").textContent=seen?Math.round(right/seen*100)+"%":"–";_0x355e59("statOpens").textContent=_0x777e1f.opens===null?"…":_0x777e1f.opens;_0x355e59("statQuiz").textContent=_0x777e1f.quiz===null?"…":_0x777e1f.quiz;_0x355e59("statNote").textContent="正在读取累计次数…";Promise.all([_0xeaf26e("opens"),_0xeaf26e("quiz")]).then(function(_0x986ee0){if(_0x986ee0[0]!==null)_0x777e1f.opens=_0x986ee0[0];if(_0x986ee0[1]!==null)_0x777e1f.quiz=_0x986ee0[1];_0x355e59("statOpens").textContent=_0x777e1f.opens===null?"—":_0x777e1f.opens;_0x355e59("statQuiz").textContent=_0x777e1f.quiz===null?"—":_0x777e1f.quiz;_0x355e59("statNote").textContent=(_0x986ee0[0]===null||_0x986ee0[1]===null)?"联网读取累计次数失败（可能没网或接口暂时不可用），先显示本机数据，刷题和考试不受影响。":"累计次数已更新。没网时这里会显示上次读到的数字或本机数据。";});}_0x355e59("goStats").addEventListener("click",function(){_0x7242d4("stats");});_0x355e59("statBack").addEventListener("click",function(){_0x7242d4("my");});_0x355e59("statRefresh").addEventListener("click",_0xa33851);function download(name,_0x8d4bce,type){var _0xbef962=new Blob([_0x8d4bce],{type:type});var _0x7b57a2=document.createElement("a");_0x7b57a2.href=URL.createObjectURL(_0xbef962);_0x7b57a2.download=name;document.body.appendChild(_0x7b57a2);_0x7b57a2.click();setTimeout(function(){URL.revokeObjectURL(_0x7b57a2.href);_0x7b57a2.remove();},500);}function _0xeec439(){if(!_0x000bc7){_0xd941b6("先登录再导出");return;}var _0x4983a2={app:"danzhao-beikao",version:1,username:_0x000bc7,exportedAt:new Date().toISOString(),data:_0x3888ab};download("广西单招备考账号备份-"+_0x000bc7+".json",JSON.stringify(_0x4983a2,null,2),"application/json");_0xd941b6("账号数据已导出，保管好这个文件");}var _0x50a799=null;function _0x8fb9ac(_0xfaddfb){var _0x99957c=_0xfaddfb.files[0];if(!_0x99957c)return;var _0x1d1754=new FileReader();_0x1d1754.onload=function(){try{var _0x30c25b=JSON.parse(_0x1d1754.result),data=null,fromUser="",_0xaff0d6="";if(_0x30c25b&&_0x30c25b.data&&_0x30c25b.data.stats){data=_0x30c25b.data;fromUser=_0x30c25b.username||"";_0xaff0d6=_0x30c25b.exportedAt||"";}else if(_0x30c25b&&_0x30c25b.stats&&_0x30c25b.checks){data=_0x30c25b;}if(!data||!data.stats||typeof data.stats!=="object")throw new Error("bad file");_0x50a799=_0xd729e2(data);var _0xa78598=Object.keys(_0x50a799.stats).length;var _0x7e8e44=_0x50a799.exams.length;_0x355e59("importConfirmText").textContent="这个备份"+(fromUser?"来自账号「"+fromUser+"」":"是旧版进度文件")+(_0xaff0d6?"，导出于 "+_0xaff0d6.slice(0,10):"")+"，包含 "+_0xa78598+" 道题的答题记录、"+_0x7e8e44+" 次模拟成绩。"+"导入会覆盖当前账号「"+_0x000bc7+"」现有的数据，确定吗？";_0x355e59("importConfirm").classList.remove("hidden");_0x7242d4("my");}catch(_0x2d2b6c){_0xd941b6("文件不对，导入失败");}};_0x1d1754.readAsText(_0x99957c);_0xfaddfb.value="";}document.addEventListener("contextmenu",function(_0x2d2b6c){_0x2d2b6c.preventDefault();});document.addEventListener("selectstart",function(_0x2d2b6c){var _0x4ee148=_0x2d2b6c.target;if(_0x4ee148&&(_0x4ee148.tagName==="INPUT"||_0x4ee148.tagName==="TEXTAREA"))return;_0x2d2b6c.preventDefault();});document.addEventListener("dragstart",function(_0x2d2b6c){_0x2d2b6c.preventDefault();});_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x355e59("bankInfo").textContent=Q.length?("题库共"+(function(){var seen={},n=0;Q.forEach(function(q){if(q[6]&&q[6]!=="judge"){if(seen[q[6]])return;seen[q[6]]=1;}n++;});return n;})()+"道，选「综合大题」就能单练。"):"题库在云端，首次打开会自动同步，同步后没网也能刷。";_0x3a2afd(_0x5800a3()?"login":"register");_0x6abbdc("opens");window.__dzBridge={accounts:function(){return _0x9ae30d;},current:function(){return _0x000bc7;},data:function(){return _0x3888ab;},mode:function(){return _0x4a59b6;},enter:function(u){_0x3af29a(u);},saveAccounts:function(){_0x0464bc();},hash:_0xd53ca6,salt:_0x442cd0,normalize:_0xd729e2,empty:_0xca4a45,setMode:_0x3a2afd,legacy:function(){return legacyData;},clearLegacy:function(){legacyData=null;try{localStorage.removeItem(_0x452e81);}catch(e){}},bank:function(){return Q;},addQuestions:function(list){list.forEach(function(q){Q.push(q);});},refresh:function(){_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();},applyData:function(u,d){_0x9ae30d.users[u].data=_0xd729e2(d);if(_0x000bc7===u)_0x3888ab=_0x9ae30d.users[u].data;_0x0464bc();_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();}};</script>
+<script>"use strict";var _0x8d747c={it:"信息技术",tech:"通用技术",music:"音乐",art:"美术",labour:"综合实践与劳动"};var Q=[];/* 题库全部走云端：首次打开自动同步，同步后缓存本机离线刷 */var _0xbaee30={};var _0x452e81="danzhao_offline_v1";var _0x3d80ff="danzhao_accounts_v1";function _0xca4a45(){return{stats:{},checks:{},exams:[],history:[]};}function _0xd729e2(_0x4d5f3f){if(!_0x4d5f3f||typeof _0x4d5f3f!=="object")_0x4d5f3f={};if(!_0x4d5f3f.stats||typeof _0x4d5f3f.stats!=="object")_0x4d5f3f.stats={};if(!_0x4d5f3f.checks||typeof _0x4d5f3f.checks!=="object")_0x4d5f3f.checks={};if(!Array.isArray(_0x4d5f3f.exams))_0x4d5f3f.exams=[];if(!Array.isArray(_0x4d5f3f.history))_0x4d5f3f.history=[];return _0x4d5f3f;}var legacyData=null;try{var _0x46a160=localStorage.getItem(_0x452e81);if(_0x46a160){var _0x30c25b=JSON.parse(_0x46a160);if(_0x30c25b&&_0x30c25b.stats)legacyData=_0xd729e2(_0x30c25b);}}catch(_0x2d2b6c){}var _0x9ae30d={users:{},lastUser:""};try{var _0x4da947=localStorage.getItem(_0x3d80ff);if(_0x4da947){var _0x7c255f=JSON.parse(_0x4da947);if(_0x7c255f&&_0x7c255f.users)_0x9ae30d=_0x7c255f;}}catch(_0x2d2b6c){}if(!_0x9ae30d.users)_0x9ae30d.users={};var _0x000bc7=null;var _0x3888ab=legacyData||_0xca4a45();function _0x0464bc(){try{localStorage.setItem(_0x3d80ff,JSON.stringify(_0x9ae30d));}catch(_0x2d2b6c){}}function _0x9c57ce(){if(!_0x000bc7)return;_0x9ae30d.users[_0x000bc7].data=_0x3888ab;_0x0464bc();}function _0xd53ca6(salt,_0x0a4f8f){var _0xc5e720=salt+"::"+_0x0a4f8f,h1=0xdeadbeef,h2=0x41c6ce57;for(var _0xbcb30c=0;_0xbcb30c<_0xc5e720.length;_0xbcb30c++){var _0xf988a4=_0xc5e720.charCodeAt(_0xbcb30c);h1=Math.imul(h1^_0xf988a4,2654435761);h2=Math.imul(h2^_0xf988a4,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return(h2>>>0).toString(16).padStart(8,"0")+(h1>>>0).toString(16).padStart(8,"0");}function _0x442cd0(){var _0x92c202="";for(var _0xbcb30c=0;_0xbcb30c<16;_0xbcb30c++)_0x92c202+="0123456789abcdef"[Math.floor(Math.random()*16)];return _0x92c202;}function _0xa65cb2(type,detail){if(!_0x3888ab.history)_0x3888ab.history=[];_0x3888ab.history.push({ts:Date.now(),type:type,detail:detail});if(_0x3888ab.history.length>100)_0x3888ab.history=_0x3888ab.history.slice(-100);_0x9c57ce();}function _0x61bc0c(_0xbcb30c){return Q[_0xbcb30c][0]+"_"+_0xbcb30c;}function _0xe8c1fc(_0xbcb30c){var _0x81900e=_0x61bc0c(_0xbcb30c);if(!_0x3888ab.stats[_0x81900e])_0x3888ab.stats[_0x81900e]={seen:0,right:0,wrong:0,streak:0,inWrong:false};return _0x3888ab.stats[_0x81900e];}/* 错题1/3/7天复习排程:答错stage=0、nextReview=+1天;答对stage推进1→下次+3天、2→+7天、3→完成(nextReview=0)。没错过的题答对不建排程。stats字段与dz_wrong_meta镜像双写,同步剥字段时错题页仍能读到期。 */function _0xdzReviewApply(_st,_ok,_key){try{var _now=Date.now();if(!_ok){_st.stage=0;_st.nextReview=_now+864e5;}else if(_st.inWrong||_st.nextReview>0||(_st.stage||0)>0){_st.stage=Math.min(3,(_st.stage||0)+1);_st.nextReview=_st.stage>=3?0:_now+[1,3,7][_st.stage]*864e5;}else return;var _meta={};try{_meta=JSON.parse(localStorage.getItem("dz_wrong_meta")||"{}")||{};}catch(e){}var _m=_meta[_key]||{};_m.stage=_st.stage;_m.nextReview=_st.nextReview;_m.due=_st.nextReview;_meta[_key]=_m;try{localStorage.setItem("dz_wrong_meta",JSON.stringify(_meta));}catch(e){}}catch(e){}}window.__dzReviewApply=_0xdzReviewApply;function _0x12076b(_0xbcb30c){var _0x4ee148=Q[_0xbcb30c][6];if(!_0x4ee148)return"single";if(_0x4ee148==="judge")return"judge";return"comp";}function _0x957b59(_0xbcb30c){var _0x4ee148=Q[_0xbcb30c][6];return _0x4ee148&&_0x4ee148.indexOf("comp:")===0?_0x4ee148.slice(5):null;}function _0xf33e8e(_0xbcb30c){var _0x81900e=_0x957b59(_0xbcb30c);if(_0x81900e&&_0xbaee30[_0x81900e])return"【"+_0xbaee30[_0x81900e].title+"】\n"+_0xbaee30[_0x81900e].material+"\n\n"+Q[_0xbcb30c][2];return Q[_0xbcb30c][2];}function _0x355e59(_0x81900e){return document.getElementById(_0x81900e);}function _0x4e5b97(_0x92c202){return _0x92c202.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}var _0x081b00=null;function _0xd941b6(_0x6668cf){var _0x4ee148=_0x355e59("toast");_0x4ee148.textContent=_0x6668cf;_0x4ee148.classList.add("show");clearTimeout(_0x081b00);_0x081b00=setTimeout(function(){_0x4ee148.classList.remove("show");},2600);}function _0x623b5d(_0x7b57a2){for(var _0xbcb30c=_0x7b57a2.length-1;_0xbcb30c>0;_0xbcb30c--){var _0x04b51b=Math.floor(Math.random()*(_0xbcb30c+1));var _0x4ee148=_0x7b57a2[_0xbcb30c];_0x7b57a2[_0xbcb30c]=_0x7b57a2[_0x04b51b];_0x7b57a2[_0x04b51b]=_0x4ee148;}return _0x7b57a2;}function _0x3694a0(_0x4d5f3f){return _0x4d5f3f.getFullYear()+"年"+(_0x4d5f3f.getMonth()+1)+"月"+_0x4d5f3f.getDate()+"日";}function _0x363791(_0x4d5f3f){return _0x4d5f3f.getFullYear()+"-"+(_0x4d5f3f.getMonth()+1)+"-"+_0x4d5f3f.getDate();}var _0x473536={1:{title:"信息技术 · Python",sub:"程序追踪与填空，重点练计数、累加",subj:"it"},2:{title:"音乐",sub:"基础乐理、民族音乐、作品常识",subj:"music"},3:{title:"美术",sub:"中外美术史、作者—作品—特点",subj:"art"},4:{title:"信息技术 · 数据与算法",sub:"二分查找、排序、数据处理、人工智能",subj:"it"},5:{title:"音乐 + 美术",sub:"各45分钟，卡片记忆和混合答题",subj:"music"},6:{title:"通用技术 + 综合实践",sub:"再加综合探究40分钟",subj:"tech"},0:{title:"小测 + 错题复盘",sub:"限时小测45—90分钟，状态不好只复盘",subj:"all"}};var _0x89eb01=[{name:"第一阶段 · 补齐基础",from:"2026-12-15",to:"2027-01-10",desc:"音乐、美术从没概念补到能识别高频考点；信息技术能独立追踪简单程序。1月10日前做一次45题混合测试。"},{name:"第二阶段 · 模块强化",from:"2027-01-11",to:"2027-02-07",desc:"从知道概念到能在情境题中应用：二分查找、排序、计数模型；音乐美术流派与作品专题。"},{name:"第三阶段 · 综合探究突破",from:"2027-02-08",to:"2027-02-28",desc:"适应6道综合探究题共90分的作答方式，每周至少6道，覆盖五个模块。"},{name:"第四阶段 · 整卷模拟",from:"2027-03-01",to:"2027-03-14",desc:"每周1次整卷训练，至少2次完整150分钟模拟；模拟后当天复盘。"},{name:"第五阶段 · 考前收尾",from:"2027-03-15",to:"2027-03-20",desc:"不再学新内容，复习错题和卡片；留意打印准考证，3月20日整理证件早点休息。"}];function _0x9ba43c(_0x2d9d84){var _0x4ee148=_0x363791(_0x2d9d84);for(var _0xbcb30c=0;_0xbcb30c<_0x89eb01.length;_0xbcb30c++){var _0x92c202=_0x89eb01[_0xbcb30c];var from=_0x92c202.from.split("-"),to=_0x92c202.to.split("-");var _0x99957c=new Date(+from[0],+from[1]-1,+from[2]),_0x2d2b6c=new Date(+to[0],+to[1]-1,+to[2],23,59);if(_0x2d9d84>=_0x99957c&&_0x2d9d84<=_0x2d2b6c)return _0xbcb30c;}if(_0x2d9d84<new Date(2026,11,15))return-1;return _0x89eb01.length;}var _0x2d9d84=new Date();_0x2d9d84.setHours(0,0,0,0);var _0xb21764=new Date(2027,2,21);var _0xe1fa68=["周日","周一","周二","周三","周四","周五","周六"];function _0xe9a961(){var _0x1b7a62=_0x473536[_0x2d9d84.getDay()];if(_0x2d9d84.getDay()===0)return[["限时小测（30分钟）","混合刷20题，计时完成，看正确率","today"],["重做错题（25分钟）","把错题本里的题重做一遍","wrong"],["本周小结（20分钟）","哪个科目正确率最低，下周多给它时间","my"],["整理卡片（15分钟）","音乐美术只留还会错的卡片","plan"]];return[["复习昨天的错题（10分钟）","先把错题本过一遍再学新的","wrong"],["主任务："+_0x1b7a62.title+"（45分钟）",_0x1b7a62.sub,"subj"],["刷题练习（25分钟）","点右边箭头，一题一题做","today"],["整理错题（10分钟）","想清楚每道错题为什么错","wrong"]];}function _0x23fa49(){var _0x1b7a62=_0x473536[_0x2d9d84.getDay()];_0x355e59("todayDate").textContent=_0x3694a0(_0x2d9d84)+" · "+_0xe1fa68[_0x2d9d84.getDay()];_0x355e59("todayTitle").textContent="今天学："+_0x1b7a62.title;_0x355e59("todaySub").textContent=_0x1b7a62.sub+" · 每天1.5小时";var diff=Math.round((_0xb21764-_0x2d9d84)/86400000);_0x355e59("daysLeft").textContent=diff>=0?diff:0;var _0xfadc5c=_0x9ba43c(_0x2d9d84);_0x355e59("stageNow").textContent=_0xfadc5c<0?"备考还没开始，先熟悉题型":(_0xfadc5c>=_0x89eb01.length?"考试日到了，加油！":"当前："+_0x89eb01[_0xfadc5c].name);var _0xfb7a92=_0xe9a961(),key=_0x363791(_0x2d9d84);if(!_0x3888ab.checks[key])_0x3888ab.checks[key]=_0xfb7a92.map(function(){return false;});var _0x7665fd="",done=0;_0xfb7a92.forEach(function(_0x4ee148,_0xbcb30c){var _0xe16b2b=!!_0x3888ab.checks[key][_0xbcb30c];if(_0xe16b2b)done++;_0x7665fd+='<div class="task'+(_0xe16b2b?" done":"")+'"><label class="task-main"><input type="checkbox" data-task="'+_0xbcb30c+'"'+(_0xe16b2b?" checked":"")+'><span>'+_0x4e5b97(_0x4ee148[0])+"<small>"+_0x4e5b97(_0x4ee148[1])+'</small></span></label><button type="button" class="task-go" data-go="'+_0x4ee148[2]+'" aria-label="开始：'+_0x4e5b97(_0x4ee148[0])+'">›</button></div>';});_0x355e59("taskList").innerHTML=_0x7665fd;_0x355e59("taskProg").textContent="（"+done+"/"+_0xfb7a92.length+"）";_0x355e59("taskBar").style.width=(_0xfb7a92.length?done/_0xfb7a92.length*100:0)+"%";var _0x310f0f=_0x355e59("taskList").querySelectorAll("input");_0x310f0f.forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("change",function(){_0x3888ab.checks[key][+_0x5aa4e9.getAttribute("data-task")]=_0x5aa4e9.checked;_0x9c57ce();_0x23fa49();if(_0x5aa4e9.checked)_0xd941b6("打卡成功，继续加油 💪");});});_0x355e59("taskList").querySelectorAll(".task-go").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){var _0xgo=_0x5aa4e9.getAttribute("data-go");if(_0xgo==="wrong"){_0x7242d4("wrong");}else if(_0xgo==="subj"||_0xgo==="today"){_0x146872=[_0x473536[_0x2d9d84.getDay()].subj];_0x84e2d9();_0x7242d4("quiz");_0xd941b6(_0xgo==="subj"?"已选好主任务科目，点「开始刷题」":"已选好今天的科目，点「开始刷题」");}else if(_0xgo){_0x7242d4(_0xgo);}});});_0xc7a440();}function _0xc7a440(){var done=0,right=0,seen=0,wrong=0;var _0xa439c9={};Object.keys(_0x8d747c).forEach(function(_0x0355e9){_0xa439c9[_0x0355e9]={total:0,done:0,right:0,seen:0};});var _0xbc998e=0,_dzCompSeen={},_dzCompDone={};Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];/* 首页进度整组口径：综合大题整组算1题（整组口径，含开放大题共3866），已做也整组算1 */var _dzIsComp=_0xce9d5f[6]&&_0xce9d5f[6]!=="judge";if(!_dzIsComp||!_dzCompSeen[_0xce9d5f[6]]){if(_dzIsComp)_dzCompSeen[_0xce9d5f[6]]=1;_0xbc998e++;_0xa439c9[_0xce9d5f[0]].total++;}if(_0x92c202&&_0x92c202.seen>0){if(!_dzIsComp||!_dzCompDone[_0xce9d5f[6]]){if(_dzIsComp)_dzCompDone[_0xce9d5f[6]]=1;done++;_0xa439c9[_0xce9d5f[0]].done++;}seen+=_0x92c202.seen;right+=_0x92c202.right;_0xa439c9[_0xce9d5f[0]].seen+=_0x92c202.seen;_0xa439c9[_0xce9d5f[0]].right+=_0x92c202.right;if(_0x92c202.inWrong)wrong++;}});_0x355e59("stDone").textContent=done+"/"+_0xbc998e;_0x355e59("stAcc").textContent=seen?Math.round(right/seen*100)+"%":"–";_0x355e59("stWrong").textContent=wrong;var _0x607aa0=0;Object.keys(_0x3888ab.checks).forEach(function(_0x0355e9){if(_0x3888ab.checks[_0x0355e9].some(Boolean))_0x607aa0++;});_0x355e59("stDays").textContent=_0x607aa0;var _0x7665fd="";Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x30c25b=_0xa439c9[_0x0355e9];_0x7665fd+='<div class="subjrow"><span>'+_0x8d747c[_0x0355e9]+'</span><span class="r">已做 '+_0x30c25b.done+"/"+_0x30c25b.total+" 题"+(_0x30c25b.seen?" · 正确率 "+Math.round(_0x30c25b.right/_0x30c25b.seen*100)+"%":"")+"</span></div>";});_0x355e59("subjStats").innerHTML=_0x7665fd;}var _0x146872=["all"],selMode="new",selNum=10;window.__dzSelSubjs=_0x146872;window.__dzSetSubjs=function(a){_0x146872=Array.isArray(a)&&a.length?a.slice():["all"];window.__dzSelSubjs=_0x146872;_0x84e2d9();};var _0xb0e102=null;function _0x84e2d9(){window.__dzPaintSubj=_0x84e2d9;window.__dzSelSubjs=_0x146872;var _0x7665fd='<button class="chip'+(_0x146872.indexOf("all")>=0?" on":"")+'" data-subj="all">全部科目</button>';Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x0832a7=Q.filter(function(_0xce9d5f,_0xbcb30c){var _dzK=_0x12076b(_0xbcb30c);return _0xce9d5f[0]===_0x0355e9&&(window.__dzTypeMatch?window.__dzTypeMatch(_0xce9d5f,_dzK,window.__dzSelType):(window.__dzSelType==="comp"?_dzK==="comp":_dzK!=="comp"&&(!window.__dzSelType||window.__dzSelType==="all"||_dzK===window.__dzSelType)));}).length;_0x7665fd+='<button class="chip'+(_0x146872.indexOf(_0x0355e9)>=0?" on":"")+'" data-subj="'+_0x0355e9+'">'+_0x8d747c[_0x0355e9]+" "+_0x0832a7+"题"+"</button>";});_0x355e59("subjChips").innerHTML=_0x7665fd;_0x355e59("subjChips").querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.setAttribute("aria-pressed",_0xca3bb8.classList.contains("on")?"true":"false");_0xca3bb8.addEventListener("click",function(){var _dzS=_0xca3bb8.getAttribute("data-subj");if(_dzS==="all"){_0x146872=["all"];}else{var _dzA=_0x146872.filter(function(x){return x!=="all";});var _dzI=_dzA.indexOf(_dzS);if(_dzI>=0)_dzA.splice(_dzI,1);else _dzA.push(_dzS);if(!_dzA.length||_dzA.length>=5)_dzA=["all"];_0x146872=_dzA;}window.__dzSelSubjs=_0x146872;_0x84e2d9();});});}function _0x48625e(_0x81900e,_0x29e469,_0xb97ea0){_0x355e59(_0x81900e).querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.addEventListener("click",function(){_0x355e59(_0x81900e).querySelectorAll(".chip").forEach(function(_0xb6e9b1){_0xb6e9b1.classList.remove("on");});_0xca3bb8.classList.add("on");_0xb97ea0(_0xca3bb8.getAttribute(_0x29e469));});});}function _0x2c7a3b(list,fromWrong){if(!list.length){_0xd941b6(fromWrong?"错题本是空的，太棒了 🎉":"没有符合条件的题，换个方式试试");return;}_0xb0e102={list:list,pos:0,score:0,wrongList:[],answers:[],fromWrong:!!fromWrong};_0x355e59("quizSetup").classList.add("hidden");_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizPlay").classList.remove("hidden");_0x7242d4("quiz");_0xf5f7d2();}function _0xe1f478(){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){var _dzKind=_0x12076b(_0xbcb30c);if(window.__dzSelType==="comp"?_dzKind!=="comp":_dzKind==="comp")return;if(window.__dzSelType==="image"){if(!_0xce9d5f[7])return;}else if(window.__dzSelType&&window.__dzSelType!=="all"&&_dzKind!==window.__dzSelType)return;if(_0x146872.indexOf("all")<0&&_0x146872.indexOf(_0xce9d5f[0])<0)return;if(window.__dzChapterSet&&!window.__dzChapterSet[_0xbcb30c])return;if(window.__dzImgOnly&&!(typeof _0xce9d5f[7]==="string"&&/^images\//.test(_0xce9d5f[7])))return;if(window.__dzDiff&&_0xce9d5f[9]!==window.__dzDiff)return;if(selMode==="new"){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.seen>0)return;}list.push(_0xbcb30c);});if(selMode==="rand")_0x623b5d(list);else if(window.__dzSelType!=="comp"){/* 多科只做新题/按顺序：各科轮流交错，不再只出第一科；科内顺序不变 */var _dzBy={},_dzOrd=[];list.forEach(function(_dzI){var _dzS=Q[_dzI][0];if(!_dzBy[_dzS]){_dzBy[_dzS]=[];_dzOrd.push(_dzS);}_dzBy[_dzS].push(_dzI);});if(_dzOrd.length>1){_dzOrd.sort(function(a,b){var ia=_0x146872.indexOf(a),ib=_0x146872.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);});var _dzMix=[],_dzMore=true;while(_dzMore){_dzMore=false;_dzOrd.forEach(function(_dzS){if(_dzBy[_dzS].length){_dzMix.push(_dzBy[_dzS].shift());_dzMore=true;}});}list=_dzMix;}}if(selNum>0)list=list.slice(0,selNum);_0x2c7a3b(list,false);}function _0x9401b9(subj,type){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.inWrong&&(!subj||subj==="all"||_0xce9d5f[0]===subj)&&(!type||type==="all"||type.split(",").indexOf(_0x12076b(_0xbcb30c))!==-1))list.push(_0xbcb30c);});return list;}function _0xdzPaintQ(_0x04b51b){var _0xbcb30c=_0xb0e102.list[_0xb0e102.pos],_0xce9d5f=Q[_0xbcb30c],_0xf5bab5=(_0x04b51b===_0xce9d5f[4]);_0x355e59("qOpts").querySelectorAll(".opt").forEach(function(_0x0a55f8){var _0x0b279c=+_0x0a55f8.getAttribute("data-j");_0x0a55f8.disabled=true;if(_0x0b279c===_0xce9d5f[4])_0x0a55f8.classList.add("right");else if(_0x0b279c===_0x04b51b)_0x0a55f8.classList.add("wrong");});var _0x84135c=_0x355e59("qFb");_0x84135c.className="feedback show "+(_0xf5bab5?"ok":"no");_0x84135c.innerHTML='<b class="t">'+(_0xf5bab5?"✅ 答对了！":"❌ 答错了")+"</b>"+window.__dzExplain(_0xce9d5f,_0x04b51b,_0xf5bab5)+(_0xf5bab5?"":"<div class='muted' style='margin-top:9px'>已收进错题本，之后重做连续答对2次移出。</div>");_0x355e59("qPos").textContent="第 "+(_0xb0e102.pos+1)+" / "+_0xb0e102.list.length+" 题 · 已对 "+_0xb0e102.score+" 题";_0x355e59("qBar").style.width=(_0xb0e102.answers.filter(function(a){return a!=null;}).length/_0xb0e102.list.length*100)+"%";_0x355e59("prevQ").disabled=_0xb0e102.pos===0;_0x355e59("nextQ").disabled=false;}function _0xf5f7d2(){var _0xbcb30c=_0xb0e102.list[_0xb0e102.pos],_0xce9d5f=Q[_0xbcb30c];_0x355e59("qTag").textContent=_0x8d747c[_0xce9d5f[0]];_0x355e59("qTopic").textContent=(_0x12076b(_0xbcb30c)==="judge"?"判断题 · ":_0x12076b(_0xbcb30c)==="comp"?"综合探究 · ":"单选题 · ")+_0xce9d5f[1];_0x355e59("qPos").textContent="第 "+(_0xb0e102.pos+1)+" / "+_0xb0e102.list.length+" 题 · 已对 "+_0xb0e102.score+" 题";_0x355e59("qBar").style.width=(_0xb0e102.answers.filter(function(a){return a!=null;}).length/_0xb0e102.list.length*100)+"%";_0x355e59("qText").textContent=_0xf33e8e(_0xbcb30c);var _dzqi=_0x355e59("qImg");if(_dzqi)_dzqi.innerHTML=window.__dzQImg?window.__dzQImg(_0xce9d5f):"";var _0x84135c=_0x355e59("qFb");_0x84135c.className="feedback";_0x84135c.innerHTML="";_0x355e59("prevQ").disabled=_0xb0e102.pos===0;_0x355e59("nextQ").disabled=_0xb0e102.answers[_0xb0e102.pos]==null&&_0xb0e102.pos>=_0xb0e102.list.length-1;_0x355e59("nextQ").textContent=_0xb0e102.pos===_0xb0e102.list.length-1?"看结果 →":"下一题 →";var keys=["A","B","C","D"],_0x7665fd="";_0xce9d5f[3].forEach(function(_0x6581a5,_0x04b51b){_0x7665fd+='<button class="opt" data-j="'+_0x04b51b+'"><span class="k">'+keys[_0x04b51b]+"</span><span>"+_0x4e5b97(_0x6581a5)+"</span></button>";});_0x355e59("qOpts").innerHTML=_0x7665fd;_0x355e59("qOpts").querySelectorAll(".opt").forEach(function(_0x0a55f8){_0x0a55f8.addEventListener("click",function(){_0x22eefc(_0xbcb30c,+_0x0a55f8.getAttribute("data-j"));});});if(_0xb0e102.answers[_0xb0e102.pos]!=null)_0xdzPaintQ(_0xb0e102.answers[_0xb0e102.pos]);if(window.__dzQuizCard)window.__dzQuizCard(_0xb0e102);window.scrollTo(0,0);}function _0x22eefc(_0xbcb30c,_0x04b51b){if(_0xb0e102.answers[_0xb0e102.pos]!=null)return;_0xb0e102.answers[_0xb0e102.pos]=_0x04b51b;var _0xce9d5f=Q[_0xbcb30c],_0xf5bab5=(_0x04b51b===_0xce9d5f[4]);var _0x92c202=_0xe8c1fc(_0xbcb30c);_0x92c202.seen++;if(_0xf5bab5){_0x92c202.right++;_0xb0e102.score++;_0x92c202.streak=(_0x92c202.streak||0)+1;if(_0x92c202.streak>=2)_0x92c202.inWrong=false;}else{_0x92c202.wrong++;_0x92c202.streak=0;_0x92c202.inWrong=true;_0xb0e102.wrongList.push(_0xbcb30c);}_0xdzReviewApply(_0x92c202,_0xf5bab5,_0x61bc0c(_0xbcb30c));_0x9c57ce();_0xdzPaintQ(_0x04b51b);}function _0x88d095(){_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizDone").classList.remove("hidden");var total=_0xb0e102.list.length;_0x355e59("doneScore").textContent=_0xb0e102.score+"/"+total;_0x355e59("doneAcc").textContent=total?Math.round(_0xb0e102.score/total*100)+"%":"–";_0x355e59("doneText").textContent=_0xb0e102.wrongList.length?"错了 "+_0xb0e102.wrongList.length+" 题，已经收进错题本。建议现在就重做一遍，趁热打铁。":"全部答对，保持这个状态！";_0x355e59("doneWrong").style.display=_0xb0e102.wrongList.length?"":"none";_0xa65cb2("quiz","刷题 "+total+" 题，答对 "+_0xb0e102.score+" 题"+(_0xb0e102.fromWrong?"（错题重做）":""));_0x6abbdc("quiz");_0x23fa49();_0x5854e2();}function _0x5854e2(){var list=_0x9401b9();_0x355e59("wrongCount").textContent=list.length?"（"+list.length+" 题待重做）":"";if(!list.length){_0x355e59("wrongList").innerHTML='<div class="empty">错题本是空的 🎉<br>去刷题吧，答错的题会自动收进来。</div>';return;}var keys=["A","B","C","D"],_0x7665fd="",_dzGroups={},_dzOrder=["it","tech","labour","music","art"];list.forEach(function(_0xbcb30c){var _0xce9d5f=Q[_0xbcb30c],_0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)],_dzKind=_0x12076b(_0xbcb30c),_dzKindName=_dzKind==="judge"?"判断题":_dzKind==="comp"?"综合大题":"单选题";if(!_dzGroups[_0xce9d5f[0]])_dzGroups[_0xce9d5f[0]]=[];_dzGroups[_0xce9d5f[0]].push('<div class="wrongitem" data-wrong-subj-item="'+_0xce9d5f[0]+'" data-wrong-type-item="'+_dzKind+'"><div class="q"><b>['+_0x8d747c[_0xce9d5f[0]]+" · "+_dzKindName+" · "+_0x4e5b97(_0xce9d5f[1])+"]</b> "+_0x4e5b97(_0xf33e8e(_0xbcb30c))+'</div>'+(window.__dzQImg?window.__dzQImg(_0xce9d5f):"")+'<div class="a">错过 '+_0x92c202.wrong+" 次 · 重做连续答对2次移出错题本</div>"+window.__dzExplain(_0xce9d5f,null,false)+"</div>");});var _dzFirst=true;_dzOrder.forEach(function(_dzSubj){var _dzItems=_dzGroups[_dzSubj];if(!_dzItems||!_dzItems.length)return;_0x7665fd+='<details class="wronggroup" data-wrong-group="'+_dzSubj+'"'+(_dzFirst?" open":"")+'><summary><span>'+_0x8d747c[_dzSubj]+'</span><span class="wronggroupnum" data-wrong-group-num>'+_dzItems.length+' 题</span></summary><div class="wronggroupbody">'+_dzItems.join("")+"</div></details>";_dzFirst=false;});_0x355e59("wrongList").innerHTML=_0x7665fd;}function _0x68e85a(){var _0xec95f2=_0x355e59("weekTable").querySelectorAll("tr[data-d]");_0xec95f2.forEach(function(_0x1d1754){if(+_0x1d1754.getAttribute("data-d")===_0x2d9d84.getDay())_0x1d1754.classList.add("today");});var _0xfadc5c=_0x9ba43c(_0x2d9d84),_0x7665fd="";_0x89eb01.forEach(function(_0x92c202,_0xbcb30c){_0x7665fd+='<div class="stage'+(_0xbcb30c===_0xfadc5c?" now":"")+'"><h3>'+_0x92c202.name+(_0xbcb30c===_0xfadc5c?'<span class="nowbadge">进行中</span>':"")+'</h3>'+'<div class="when">'+_0x92c202.from.replace(/-/g,".")+" — "+_0x92c202.to.replace(/-/g,".")+"</div><p>"+_0x92c202.desc+"</p></div>";});_0x355e59("stageList").innerHTML=_0x7665fd;}function _0x7242d4(name){["today","quiz","exam","wrong","rank","plan","my","stats","settings"].forEach(function(_0xfcdeea){_0x355e59("view-"+_0xfcdeea).classList.toggle("hidden",_0xfcdeea!==name);});_0x355e59("tabbar").querySelectorAll("button").forEach(function(_0x5aa4e9){_0x5aa4e9.classList.toggle("on",_0x5aa4e9.getAttribute("data-view")===name);});if(name==="today")_0x23fa49();if(name==="wrong")_0x5854e2();if(name==="exam")_0xcde509();if(name==="my")_0x027794();if(name==="stats")_0xa33851();window.scrollTo(0,0);}_0x355e59("tabbar").querySelectorAll("button").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){_0x7242d4(_0x5aa4e9.getAttribute("data-view"));});});_0x48625e("modeChips","data-mode",function(_0xfcdeea){selMode=_0xfcdeea;});_0x48625e("numChips","data-num",function(_0xfcdeea){selNum=+_0xfcdeea;});_0x355e59("startQuiz").addEventListener("click",_0xe1f478);window.__dzQuizJump=function(i){if(!_0xb0e102||i<0||i>=_0xb0e102.list.length)return;_0xb0e102.pos=i;_0xf5f7d2();};_0x355e59("nextQ").addEventListener("click",function(){if(!_0xb0e102)return;if(_0xb0e102.answers[_0xb0e102.pos]==null&&_0xb0e102.pos>=_0xb0e102.list.length-1)return;if(_0xb0e102.pos>=_0xb0e102.list.length-1)_0x88d095();else{_0xb0e102.pos++;_0xf5f7d2();}});_0x355e59("prevQ").addEventListener("click",function(){if(!_0xb0e102||_0xb0e102.pos<=0)return;_0xb0e102.pos--;_0xf5f7d2();});_0x355e59("quitQuiz").addEventListener("click",function(){var _n=_0xb0e102?_0xb0e102.answers.filter(function(a){return a!=null;}).length:0;if(_n>0){var _l=[],_a=[];_0xb0e102.list.forEach(function(qi,i){if(_0xb0e102.answers[i]!=null){_l.push(qi);_a.push(_0xb0e102.answers[i]);}});_0xb0e102.list=_l;_0xb0e102.answers=_a;_0x88d095();return;}_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");});_0x355e59("doneAgain").addEventListener("click",function(){_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");_0x355e59("startQuiz").click();});_0x355e59("doneWrong").addEventListener("click",function(){_0x2c7a3b(_0x623b5d(_0xb0e102.wrongList.slice()),true);});_0x355e59("redoWrong").addEventListener("click",function(){_0x2c7a3b(_0x623b5d(_0x9401b9(window.__dzWrongSubj||"all",window.__dzWrongType||"all")),true);});_0x355e59("goTodayQuiz").addEventListener("click",function(){_0x146872=[_0x473536[_0x2d9d84.getDay()].subj];_0x84e2d9();_0x7242d4("quiz");_0xd941b6("已选好今天的科目，点「开始刷题」");});var _0x76c1f0=["it","tech","music","art","labour"];var _0xa46361={it:90,tech:60,music:45,art:45,labour:60};var _0x1cc6bd={single:{it:17,tech:13,music:9,art:9,labour:12},judge:{it:3,tech:2,music:1,art:1,labour:3},comp:{it:2,tech:1,music:1,art:1,labour:1}};var _0x87ff8f={single:"单项选择题",judge:"判断题",comp:"综合探究题"};var _0x6fb8b9={single:180,judge:30,comp:90};var _0x63a243=9000;var _0xdabc06=null;var _0x2cf373="wrong";function _0xc7c373(setId){var list=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){if(_0x957b59(_0xbcb30c)===setId)list.push(_0xbcb30c);});return list;}function _0x34e275(){var items=[];["single","judge"].forEach(function(kind){_0x76c1f0.forEach(function(subj){var _0x6b3dcf=[];Q.forEach(function(_0xce9d5f,_0xbcb30c){if(_0xce9d5f[0]===subj&&_0x12076b(_0xbcb30c)===kind)_0x6b3dcf.push(_0xbcb30c);});_0x623b5d(_0x6b3dcf);_0x6b3dcf.slice(0,_0x1cc6bd[kind][subj]).forEach(function(qi){items.push({kind:kind,subj:subj,qi:qi,score:3});});});});window.__dzOpen.pickAll(_0x76c1f0,_0x1cc6bd.comp,_0x623b5d).forEach(function(it){items.push(it);});return items;}function _0xb7396c(_0x01843a){_0x01843a=Math.max(0,Math.round(_0x01843a));var _0x989d1e=Math.floor(_0x01843a/3600),_0x3518c0=Math.floor(_0x01843a%3600/60),_0x92c202=_0x01843a%60;var _0x053ee6=(_0x3518c0<10?"0":"")+_0x3518c0,ss=(_0x92c202<10?"0":"")+_0x92c202;return _0x989d1e>0?_0x989d1e+":"+_0x053ee6+":"+ss:_0x053ee6+":"+ss;}function _0x4fc7b6(_0x01843a){_0x01843a=Math.round(_0x01843a);if(_0x01843a<60)return _0x01843a+"秒";var _0x3518c0=Math.floor(_0x01843a/60),_0x92c202=_0x01843a%60;if(_0x3518c0<60)return _0x3518c0+"分钟"+(_0x92c202?_0x92c202+"秒":"");return Math.floor(_0x3518c0/60)+"小时"+(_0x3518c0%60)+"分钟";}function _0x18e95a(_0x320944,_0xfbf8a8){if(_0x320944.kind==="comp")return window.__dzOpen.isAnswered(_0x320944,_0xfbf8a8);return _0xfbf8a8!==null;}function _0x5994bc(_0x320944,_0xfbf8a8){if(_0x320944.kind!=="comp")return false;return window.__dzOpen.isPartial(_0x320944,_0xfbf8a8);}function _0x349426(){var answered=0,flagged=0,partial=0;_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){if(_0x18e95a(_0x320944,_0xdabc06.answers[_0xbcb30c]))answered++;else if(_0x5994bc(_0x320944,_0xdabc06.answers[_0xbcb30c]))partial++;if(_0xdabc06.flags[_0xbcb30c])flagged++;});return{answered:answered,partial:partial,unanswered:_0xdabc06.items.length-answered-partial,flagged:flagged};}function _0xf0e071(){if(Q.length<76||!window.__dzOpen.bank.length){_0xd941b6("题库还没同步好，先联网点「同步云端题库」再开始整卷");return;}var items=_0x34e275();_0xdabc06={items:items,answers:items.map(function(it){return it.kind==="comp"?window.__dzOpen.emptyAnswers(it):null;}),flags:{},pos:0,startedAt:Date.now(),limit:_0x63a243,timerId:null,submitted:false,result:null,warned:{}};_0x355e59("examSetup").classList.add("hidden");_0x355e59("examResult").classList.add("hidden");_0x355e59("examPlay").classList.remove("hidden");_0x355e59("answerCard").classList.add("hidden");_0x355e59("examTimeLabel").textContent=_0x63a243>0?"剩余时间":"已用时间（不限时）";_0x7242d4("exam");_0x0439d4();_0x373395();_0xdabc06.timerId=setInterval(_0x373395,1000);_0xd941b6(_0x63a243>0?"考试开始，共76题，"+Math.round(_0x63a243/60)+"分钟":"学习模式开始，共76题，不限时");}function _0x373395(){if(!_0xdabc06||_0xdabc06.submitted)return;var _0xa67761=(Date.now()-_0xdabc06.startedAt)/1000;var _0x4ee148=_0x355e59("examTime");if(_0xdabc06.limit>0){var _0x4a964a=_0xdabc06.limit-_0xa67761;_0x4ee148.firstChild.nodeValue=_0xb7396c(_0x4a964a);_0x4ee148.classList.toggle("warn",_0x4a964a<600);if(_0x4a964a<=1800&&_0x4a964a>600&&!_0xdabc06.warned.m30){_0xdabc06.warned.m30=true;_0xd941b6("还剩30分钟，注意节奏");}if(_0x4a964a<=600&&_0x4a964a>0&&!_0xdabc06.warned.m10){_0xdabc06.warned.m10=true;_0xd941b6("还剩10分钟，先补未答题");}if(_0x4a964a<=0){_0xd941b6("时间到，自动交卷");_0x280a50(true);}}else{_0x4ee148.firstChild.nodeValue=_0xb7396c(_0xa67761);_0x4ee148.classList.remove("warn");}}function _0xe06e28(){if(_0xdabc06&&_0xdabc06.timerId){clearInterval(_0xdabc06.timerId);_0xdabc06.timerId=null;}}function _0x85caa0(qi,_0xabb53e,_0x29e469){var keys=["A","B","C","D"],_0x7665fd='<div class="opts">';Q[qi][3].forEach(function(_0x6581a5,_0x04b51b){_0x7665fd+='<button class="opt'+(_0xabb53e===_0x04b51b?" sel":"")+'" '+_0x29e469+'="'+_0x04b51b+'"><span class="k">'+keys[_0x04b51b]+"</span><span>"+_0x4e5b97(_0x6581a5)+"</span></button>";});return _0x7665fd+"</div>";}function _0x0439d4(){var _0x320944=_0xdabc06.items[_0xdabc06.pos];var _0xfbf8a8=_0xdabc06.answers[_0xdabc06.pos];_0x355e59("eTag").textContent=_0x8d747c[_0x320944.subj];_0x355e59("eTopic").textContent=_0x87ff8f[_0x320944.kind]+" · "+_0x320944.score+"分"+(_0x320944.kind==="comp"?"（开放大题，自己写）":"");_0x355e59("ePos").textContent="第 "+(_0xdabc06.pos+1)+" / "+_0xdabc06.items.length+" 题";var _0xca3bb8=_0x349426();_0x355e59("eBar").style.width=(_0xca3bb8.answered/_0xdabc06.items.length*100)+"%";_0x355e59("examProg").innerHTML="已答完 <b>"+_0xca3bb8.answered+"</b> / "+_0xdabc06.items.length+" 题"+(_0xca3bb8.partial?" · 部分答 "+_0xca3bb8.partial+" 题":"")+"<br>未答 "+_0xca3bb8.unanswered+" 题 · 标记 "+_0xca3bb8.flagged+" 题";var _0x7665fd="";if(_0x320944.kind==="comp"){_0x7665fd+=window.__dzOpen.renderHTML(_0x320944,_0xfbf8a8);}else{_0x7665fd+='<div class="qtext">'+_0x4e5b97(Q[_0x320944.qi][2])+"</div>"+(window.__dzQImg?window.__dzQImg(Q[_0x320944.qi]):"")+_0x85caa0(_0x320944.qi,_0xfbf8a8,"data-j");}_0x355e59("eBody").innerHTML=_0x7665fd;if(_0x320944.kind==="comp")window.__dzOpen.bind(_0x355e59("eBody"),_0x320944,_0xfbf8a8);_0x355e59("eBody").querySelectorAll(".opt").forEach(function(_0x0a55f8){_0x0a55f8.addEventListener("click",function(){var _0x04b51b=+_0x0a55f8.getAttribute("data-j");if(_0x320944.kind==="comp"){var _0xfadc5c=+_0x0a55f8.getAttribute("data-sub");_0xdabc06.answers[_0xdabc06.pos][_0xfadc5c]=(_0xdabc06.answers[_0xdabc06.pos][_0xfadc5c]===_0x04b51b?null:_0x04b51b);}else{_0xdabc06.answers[_0xdabc06.pos]=(_0xdabc06.answers[_0xdabc06.pos]===_0x04b51b?null:_0x04b51b);}_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();});});_0x355e59("prevE").disabled=_0xdabc06.pos===0;_0x355e59("nextE").textContent=_0xdabc06.pos===_0xdabc06.items.length-1?"最后一题":"下一题 →";_0x355e59("nextE").disabled=_0xdabc06.pos===_0xdabc06.items.length-1;var _0x2afb6f=_0x355e59("flagE");var flagged=!!_0xdabc06.flags[_0xdabc06.pos];_0x2afb6f.classList.toggle("on",flagged);_0x2afb6f.textContent=flagged?"🚩 已标记（点取消）":"🚩 标记";_0xdzExamSave();}function _0xcb1967(){var _0x99c736=[["单项选择题（1—60）",0,60],["判断题（61—70）",60,70],["综合探究题（71—76）",70,76]];var _0x7665fd="";_0x99c736.forEach(function(_0x01843a){_0x7665fd+="<h3>"+_0x01843a[0]+'</h3><div class="acard">';for(var _0xbcb30c=_0x01843a[1];_0xbcb30c<_0x01843a[2]&&_0xbcb30c<_0xdabc06.items.length;_0xbcb30c++){var _0x320944=_0xdabc06.items[_0xbcb30c],_0xfbf8a8=_0xdabc06.answers[_0xbcb30c];var _0xb82c8f="";if(_0x18e95a(_0x320944,_0xfbf8a8))_0xb82c8f+=" answered";else if(_0x5994bc(_0x320944,_0xfbf8a8))_0xb82c8f+=" partial";if(_0xbcb30c===_0xdabc06.pos)_0xb82c8f+=" current";_0x7665fd+='<button class="'+_0xb82c8f.trim()+'" data-go="'+_0xbcb30c+'" aria-label="第'+(_0xbcb30c+1)+'题">'+(_0xbcb30c+1)+(_0xdabc06.flags[_0xbcb30c]?'<span class="dot"></span>':"")+"</button>";}_0x7665fd+="</div>";});_0x7665fd+='<p class="legend">绿色=已答完，浅色黄框=综合探究只答了一部分，灰色=未答，右上角小圆点=已标记。点题号直接跳过去。</p>';_0x355e59("answerCard").innerHTML=_0x7665fd;_0x355e59("answerCard").querySelectorAll("[data-go]").forEach(function(_0x5aa4e9){_0x5aa4e9.addEventListener("click",function(){_0xdabc06.pos=+_0x5aa4e9.getAttribute("data-go");_0x0439d4();_0xcb1967();window.scrollTo(0,0);});});}function _0x97b069(qi,_0xfd7ade){var _0xf5bab5=_0xfd7ade!==null&&_0xfd7ade===Q[qi][4];var _0x92c202=_0xe8c1fc(qi);_0x92c202.seen++;if(_0xf5bab5){_0x92c202.right++;_0x92c202.streak=(_0x92c202.streak||0)+1;if(_0x92c202.streak>=2)_0x92c202.inWrong=false;}else{_0x92c202.wrong++;_0x92c202.streak=0;_0x92c202.inWrong=true;}_0xdzReviewApply(_0x92c202,_0xf5bab5,_0x61bc0c(qi));return _0xf5bab5;}function _0x280a50(auto){if(!_0xdabc06||_0xdabc06.submitted)return;_0xdabc06.submitted=true;_0xe06e28();_0xdzExamClear();_0x355e59("examModal").classList.add("hidden");var duration=(Date.now()-_0xdabc06.startedAt)/1000;if(_0xdabc06.limit>0)duration=Math.min(duration,_0xdabc06.limit);var result={total:0,subj:{},type:{single:0,judge:0,comp:0},correctSubs:0,totalSubs:0,unansweredSubs:0,wrongQis:[],duration:duration,auto:!!auto};_0x76c1f0.forEach(function(_0x0355e9){result.subj[_0x0355e9]=0;});_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){var _0xfbf8a8=_0xdabc06.answers[_0xbcb30c];if(_0x320944.kind==="comp"){var _g=window.__dzOpen.localGrade(_0x320944,_0xfbf8a8);_0x320944._grade=_g;result.total+=_g.score;result.subj[_0x320944.subj]+=_g.score;result.type.comp+=_g.score;_g.subs.forEach(function(sg){result.totalSubs++;if(sg.empty)result.unansweredSubs++;if(sg.score>=sg.points)result.correctSubs++;});}else{result.totalSubs++;if(_0xfbf8a8===null)result.unansweredSubs++;if(_0x97b069(_0x320944.qi,_0xfbf8a8)){result.total+=3;result.subj[_0x320944.subj]+=3;result.type[_0x320944.kind]+=3;result.correctSubs++;}else result.wrongQis.push(_0x320944.qi);}});_0xdabc06.result=result;var now=new Date();try{window.__dzLastExam={ts:now.getTime(),total:result.total,items:_0xdabc06.items,answers:_0xdabc06.answers};}catch(_e){}_0x3888ab.exams.push({ts:now.getTime(),date:_0x3694a0(now)+" "+(now.getHours()<10?"0":"")+now.getHours()+":"+(now.getMinutes()<10?"0":"")+now.getMinutes(),total:result.total,subj:result.subj,type:result.type,duration:Math.round(duration),limit:_0xdabc06.limit});if(_0x3888ab.exams.length>50)_0x3888ab.exams=_0x3888ab.exams.slice(-50);_0xa65cb2("exam","整卷模拟 "+result.total+" 分，用时 "+_0x4fc7b6(duration));_0x9c57ce();_0x896c03();_0x23fa49();_0x5854e2();_0xcde509();_0x355e59("examPlay").classList.add("hidden");_0x355e59("examResult").classList.remove("hidden");_0x7242d4("exam");_0xd941b6(auto?"时间到已交卷，得分 "+result.total+" 分":"交卷完成，得分 "+result.total+" 分");window.__dzOpen.gradeAll(_0xdabc06,{save:_0x9c57ce,rerender:_0x896c03,toast:_0xd941b6,data:_0x3888ab});}function _0xfb924d(total){if(total>=240)return"很稳，保持手感，重点抠错题就行";if(total>=210)return"不错，再把弱科补一补还能往上走";if(total>=180)return"过半了，看下面哪科丢分最多，先补它";if(total>=150)return"基础还有缺口，按逐题讲解一科一科补";return"别灰心，先回到刷题补基础，再回来模考";}function _0x9e3fd0(_0x66e06d){var _0x7665fd="";_0x66e06d.forEach(function(_0x30c25b){var _0x3ff7ef=_0x30c25b[2]?Math.round(_0x30c25b[1]/_0x30c25b[2]*100):0;_0x7665fd+='<div class="scorerow"><span class="name">'+_0x30c25b[0]+'</span><span class="bar"><i style="width:'+_0x3ff7ef+'%"></i></span><span class="val"><b>'+_0x30c25b[1]+"</b> / "+_0x30c25b[2]+"分</span></div>";});return _0x7665fd;}function _0x896c03(){var _0x1d1754=_0xdabc06.result;_0x355e59("rTotal").textContent=_0x1d1754.total;_0x355e59("rComment").textContent=_0xfb924d(_0x1d1754.total);_0x355e59("rMeta").textContent="用时 "+_0x4fc7b6(_0x1d1754.duration)+(_0xdabc06.limit>0?" / "+Math.round(_0xdabc06.limit/60)+"分钟":"（不限时）")+" · 答对 "+_0x1d1754.correctSubs+" / "+_0x1d1754.totalSubs+" 个小题 · 未答 "+_0x1d1754.unansweredSubs+" 个小题"+(_0x1d1754.wrongQis.length?" · 错题 "+_0x1d1754.wrongQis.length+" 道已进错题本":" · 全部答对");_0x355e59("rSubj").innerHTML=_0x9e3fd0(_0x76c1f0.map(function(_0x0355e9){return[_0x8d747c[_0x0355e9],_0x1d1754.subj[_0x0355e9],_0xa46361[_0x0355e9]];}));_0x355e59("rType").innerHTML=_0x9e3fd0([["单项选择题",_0x1d1754.type.single,180],["判断题",_0x1d1754.type.judge,30],["综合探究题",_0x1d1754.type.comp,90]]);_0x355e59("rRedoWrong").style.display=_0x1d1754.wrongQis.length?"":"none";_0x2cf373=_0x1d1754.wrongQis.length?"wrong":"all";_0x355e59("reviewChips").querySelectorAll(".chip").forEach(function(_0xca3bb8){_0xca3bb8.classList.toggle("on",_0xca3bb8.getAttribute("data-review")===_0x2cf373);});_0xd32f41();}function _0x8ec9c7(qi,_0xfd7ade){var keys=["A","B","C","D"];if(_0xfd7ade===null)return"未答";return keys[_0xfd7ade]+". "+Q[qi][3][_0xfd7ade];}function _0x258f2a(qi,_0xfd7ade){var keys=["A","B","C","D"];var _0xf5bab5=_0xfd7ade!==null&&_0xfd7ade===Q[qi][4];var _0x2276d4=_0xfd7ade===null?'<span class="badge blank">未答</span>':(_0xf5bab5?'<span class="badge ok">答对</span>':'<span class="badge no">答错</span>');return'<div class="ansline">你的答案：<b>'+_0x4e5b97(_0x8ec9c7(qi,_0xfd7ade))+"</b>　正确答案：<b>"+keys[Q[qi][4]]+". "+_0x4e5b97(Q[qi][3][Q[qi][4]])+"</b>"+_0x2276d4+"</div>"+window.__dzExplain(Q[qi],_0xfd7ade,_0xf5bab5,true);}function _0xd6b638(_0x320944,_0xfbf8a8){if(_0x320944.kind==="comp")return !!(_0x320944._grade&&_0x320944._grade.score>=15);return _0xfbf8a8!==null&&_0xfbf8a8===Q[_0x320944.qi][4];}function _0xd32f41(){var _0x7665fd="",_0x6b10ee=0;_0x76c1f0.forEach(function(subj){var _0xd9099e="";_0xdabc06.items.forEach(function(_0x320944,_0xbcb30c){if(_0x320944.subj!==subj)return;var _0xfbf8a8=_0xdabc06.answers[_0xbcb30c];var _0x31e2ff=_0xd6b638(_0x320944,_0xfbf8a8);if(_0x2cf373==="wrong"&&(_0x31e2ff||_0x320944.kind==="comp"))return;/* 只看错题只含客观错题，大题在全部题目里看 */_0x6b10ee++;_0xd9099e+='<div class="reviewitem '+(_0x31e2ff?"good":"bad")+'">';_0xd9099e+='<div class="rmeta">第 '+(_0xbcb30c+1)+" 题 · "+_0x87ff8f[_0x320944.kind]+" · "+_0x320944.score+"分</div>";if(_0x320944.kind==="comp"){_0xd9099e+=window.__dzOpen.reviewHTML(_0x320944,_0xfbf8a8);}else{_0xd9099e+='<div class="qtext">'+_0x4e5b97(Q[_0x320944.qi][2])+"</div>"+(window.__dzQImg?window.__dzQImg(Q[_0x320944.qi]):"")+_0x258f2a(_0x320944.qi,_0xfbf8a8);}_0xd9099e+="</div>";});if(_0xd9099e)_0x7665fd+="<h3>"+_0x8d747c[subj]+"</h3>"+_0xd9099e;});if(!_0x6b10ee)_0x7665fd='<div class="empty">没有错题，全部答对 🎉<br>点「全部题目」可以回看整张卷的解析。</div>';_0x355e59("rReview").innerHTML=_0x7665fd;}function _0xcde509(){var _0x8a8fca=_0x355e59("examHistory");if(!_0x8a8fca)return;var list=_0x3888ab.exams||[];if(!list.length){_0x8a8fca.innerHTML='<div class="empty">还没做过整卷模拟。<br>做完一套，这里会记录每次成绩，看进步趋势。</div>';return;}var _0x6c4977=0,_0x621a97=0;list.forEach(function(_0x2d2b6c){if(_0x2d2b6c.total>_0x6c4977)_0x6c4977=_0x2d2b6c.total;_0x621a97+=_0x2d2b6c.total;});var _0x7665fd='<div class="grid" style="grid-template-columns:repeat(3,1fr)">'+'<div class="stat"><b>'+list.length+'</b><span>模拟次数</span></div>'+'<div class="stat"><b>'+_0x6c4977+'</b><span>最高分 / 300</span></div>'+'<div class="stat"><b>'+Math.round(_0x621a97/list.length)+'</b><span>平均分</span></div></div>';var _0xdfff6a=list.slice(-8);_0x7665fd+='<div class="trend">';_0xdfff6a.forEach(function(_0x2d2b6c){var _0x4d5f3f=new Date(_0x2d2b6c.ts);var _0x989d1e=Math.max(5,Math.round(_0x2d2b6c.total/300*72));_0x7665fd+='<div class="col"><b>'+_0x2d2b6c.total+'</b><i style="height:'+_0x989d1e+'px"></i><span>'+(_0x4d5f3f.getMonth()+1)+"/"+_0x4d5f3f.getDate()+"</span></div>";});_0x7665fd+="</div>";list.slice(-5).reverse().forEach(function(_0x2d2b6c){_0x7665fd+='<div class="histrow"><span>'+_0x4e5b97(_0x2d2b6c.date)+'</span><span class="r"><b>'+_0x2d2b6c.total+" 分</b> · 用时 "+_0x4fc7b6(_0x2d2b6c.duration)+(_0x2d2b6c.limit>0?"":" · 不限时")+"</span></div>";});_0x7665fd+='<div class="row"><button class="btn ghost small" id="clearExamHistory">清空记录</button></div>';_0x8a8fca.innerHTML=_0x7665fd;var _0xfb8f2a=_0x355e59("clearExamHistory"),_0x6c2cfa=false;_0xfb8f2a.addEventListener("click",function(){if(!_0x6c2cfa){_0x6c2cfa=true;_0xfb8f2a.textContent="再点一次确认清空";return;}_0x3888ab.exams=[];_0x9c57ce();_0xcde509();_0xd941b6("成绩记录已清空");});}_0x48625e("limitChips","data-limit",function(_0xfcdeea){_0x63a243=+_0xfcdeea;});_0x355e59("startExam").addEventListener("click",_0xf0e071);_0x355e59("goExam").addEventListener("click",function(){_0x7242d4("exam");});_0x355e59("prevE").addEventListener("click",function(){if(_0xdabc06.pos>0){_0xdabc06.pos--;_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();window.scrollTo(0,0);}});_0x355e59("nextE").addEventListener("click",function(){if(_0xdabc06.pos<_0xdabc06.items.length-1){_0xdabc06.pos++;_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();window.scrollTo(0,0);}});_0x355e59("flagE").addEventListener("click",function(){_0xdabc06.flags[_0xdabc06.pos]=!_0xdabc06.flags[_0xdabc06.pos];_0x0439d4();if(!_0x355e59("answerCard").classList.contains("hidden"))_0xcb1967();});_0x355e59("toggleCard").addEventListener("click",function(){var _0x37e725=_0x355e59("answerCard");_0x37e725.classList.toggle("hidden");if(!_0x37e725.classList.contains("hidden"))_0xcb1967();});_0x355e59("submitExamBtn").addEventListener("click",function(){var _0xca3bb8=_0x349426();_0x355e59("examModalText").textContent=(_0xca3bb8.unanswered+_0xca3bb8.partial)>0?"还有 "+(_0xca3bb8.unanswered+_0xca3bb8.partial)+" 题没答完（未答 "+_0xca3bb8.unanswered+" 题、部分答 "+_0xca3bb8.partial+" 题，标记了 "+_0xca3bb8.flagged+" 题）。未答的题按答错计分，并会收进错题本。确定交卷吗？":"76题全部答完（标记了 "+_0xca3bb8.flagged+" 题）。交卷后立刻出分并逐题讲解。";_0x355e59("examModal").classList.remove("hidden");});_0x355e59("examModalCancel").addEventListener("click",function(){_0x355e59("examModal").classList.add("hidden");});_0x355e59("examModalOk").addEventListener("click",function(){_0x280a50(false);});_0x355e59("examModalQuit").addEventListener("click",function(){_0xe06e28();_0xdzExamClear();_0xdabc06=null;_0x355e59("examModal").classList.add("hidden");_0x355e59("examPlay").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0xcde509();window.scrollTo(0,0);_0xd941b6("已放弃本卷，不计成绩");});_0x355e59("rAgain").addEventListener("click",_0xf0e071);_0x355e59("rHome").addEventListener("click",function(){_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0xcde509();window.scrollTo(0,0);});_0x355e59("rRedoWrong").addEventListener("click",function(){if(_0xdabc06&&_0xdabc06.result&&_0xdabc06.result.wrongQis.length){var list=_0x623b5d(_0xdabc06.result.wrongQis.slice());_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0x2c7a3b(list,true);}});_0x48625e("reviewChips","data-review",function(_0xfcdeea){_0x2cf373=_0xfcdeea;_0xd32f41();});var _0x4a59b6="register";function _0x5800a3(){return Object.keys(_0x9ae30d.users).length>0;}function _0x1249d5(){return!!(legacyData&&(Object.keys(legacyData.stats).length||Object.keys(legacyData.checks).length||legacyData.exams.length));}function _0x3a2afd(_0x7b6083){_0x4a59b6=_0x7b6083;_0x355e59("authErr").textContent="";_0x355e59("authPw").value="";_0x355e59("authPw2").value="";if(_0x7b6083==="register"){_0x355e59("gateTitle").textContent="注册账号";_0x355e59("gateSub").textContent=(!_0x5800a3()&&_0x1249d5())?"检测到你之前的学习进度，填账号和密码注册后会自动绑到这个账号。":"填账号和密码就能注册。用户名、头像和安全问题进软件后想改再改。";_0x355e59("authPw2Wrap").classList.add("hidden");_0x355e59("authMain").textContent="注册";_0x355e59("authSwitch").textContent="去登录";_0x355e59("authSwitch").style.display="";}else{_0x355e59("gateTitle").textContent="登录";_0x355e59("gateSub").textContent="登录云端账号继续学习，换手机也能恢复你的刷题、错题、模拟成绩和打卡。";_0x355e59("authPw2Wrap").classList.add("hidden");_0x355e59("authMain").textContent="登录";_0x355e59("authSwitch").textContent="去注册";_0x355e59("authSwitch").style.display="";if(_0x9ae30d.lastUser&&_0x9ae30d.lastUser!=="__guest__")_0x355e59("authUser").value=_0x9ae30d.lastUser;else if(_0x355e59("authUser").value==="__guest__")_0x355e59("authUser").value="";}}function _0xeedafd(_0x6668cf){_0x355e59("authErr").textContent=_0x6668cf;}function _0x3af29a(username){_0x000bc7=username;_0x9ae30d.lastUser=username;_0x3888ab=_0xd729e2(_0x9ae30d.users[username].data);_0x9ae30d.users[username].data=_0x3888ab;_0x0464bc();_0x355e59("authGate").classList.add("hidden");_0x355e59("authPw").value="";_0x355e59("authPw2").value="";_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();_0x7242d4("today");}function _0xee3d01(){var username=_0x355e59("authUser").value.trim();var _0x0a4f8f=_0x355e59("authPw").value;if(!/^[\u4e00-\u9fa5A-Za-z0-9_]{2,16}$/.test(username)||username==="__proto__"){_0xeedafd("用户名要2—16个字，只能用中文、字母、数字和下划线。");return;}if(_0x0a4f8f.length<4){_0xeedafd("密码至少6位。");return;}if(_0x4a59b6==="register"){if(Object.prototype.hasOwnProperty.call(_0x9ae30d.users,username)){_0xeedafd("这个用户名已经注册过了，换一个，或者去登录。");return;}var salt=_0x442cd0();var data=(!_0x5800a3()&&legacyData)?legacyData:_0xca4a45();_0x9ae30d.users[username]={salt:salt,hash:_0xd53ca6(salt,_0x0a4f8f),createdAt:Date.now(),data:_0xd729e2(data)};_0x0464bc();if(legacyData){try{localStorage.removeItem(_0x452e81);}catch(_0x2d2b6c){}legacyData=null;}_0x3af29a(username);_0xd941b6("注册成功，欢迎 "+username+" 🎉");}else{var _0x15900a=_0x9ae30d.users[username];if(!_0x15900a){_0xeedafd("没有这个账号，检查用户名，或者注册一个。");return;}if(_0xd53ca6(_0x15900a.salt,_0x0a4f8f)!==_0x15900a.hash){_0xeedafd("密码不对，再试一次。");return;}_0x3af29a(username);_0xd941b6("欢迎回来，"+username);}}_0x355e59("authMain").addEventListener("click",_0xee3d01);_0x355e59("authSwitch").addEventListener("click",function(){_0x3a2afd(_0x4a59b6==="register"?"login":"register");});["authUser","authPw","authPw2"].forEach(function(_0x81900e){_0x355e59(_0x81900e).addEventListener("keydown",function(_0x2d2b6c){if(_0x2d2b6c.key==="Enter")_0xee3d01();});});_0x355e59("logoutBtn").addEventListener("click",function(){_0x9c57ce();_0xe06e28();_0xdabc06=null;_0xb0e102=null;_0x000bc7=null;_0x3888ab=_0xca4a45();_0x355e59("examPlay").classList.add("hidden");_0x355e59("examResult").classList.add("hidden");_0x355e59("examSetup").classList.remove("hidden");_0x355e59("quizPlay").classList.add("hidden");_0x355e59("quizDone").classList.add("hidden");_0x355e59("quizSetup").classList.remove("hidden");_0x355e59("authGate").classList.remove("hidden");_0x3a2afd("login");_0xd941b6("已退出登录，数据都保存在账号里");});function _0x757ef2(){var _0x9b7bec={};Object.keys(_0x3888ab.checks||{}).forEach(function(_0x0355e9){if(_0x3888ab.checks[_0x0355e9]&&_0x3888ab.checks[_0x0355e9].some(Boolean))_0x9b7bec[_0x0355e9]=true;});(_0x3888ab.exams||[]).forEach(function(_0x2d2b6c){_0x9b7bec[_0x363791(new Date(_0x2d2b6c.ts))]=true;});(_0x3888ab.history||[]).forEach(function(_0x989d1e){_0x9b7bec[_0x363791(new Date(_0x989d1e.ts))]=true;});return _0x9b7bec;}function _0x35c45a(){var _0x9b7bec=_0x757ef2();var _0x4d5f3f=new Date();_0x4d5f3f.setHours(0,0,0,0);if(!_0x9b7bec[_0x363791(_0x4d5f3f)])_0x4d5f3f.setDate(_0x4d5f3f.getDate()-1);var _0x0832a7=0;while(_0x9b7bec[_0x363791(_0x4d5f3f)]){_0x0832a7++;_0x4d5f3f.setDate(_0x4d5f3f.getDate()-1);}return _0x0832a7;}function _0x027794(){if(!_0x000bc7)return;var _0x15900a=_0x9ae30d.users[_0x000bc7];_0x355e59("myAvatar").textContent=_0x000bc7.slice(0,1);_0x355e59("myName").textContent=_0x000bc7;_0x355e59("mySince").textContent=_0x15900a&&_0x15900a.createdAt?("注册于 "+_0x3694a0(new Date(_0x15900a.createdAt))+" · 云端同步已开启"):"云端同步已开启";var seen=0,right=0,done=0,wrong=0;var _0xa439c9={};Object.keys(_0x8d747c).forEach(function(_0x0355e9){_0xa439c9[_0x0355e9]={done:0,seen:0,right:0};});Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(!_0x92c202||!_0x92c202.seen)return;done++;seen+=_0x92c202.seen;right+=_0x92c202.right;if(_0x92c202.inWrong)wrong++;_0xa439c9[_0xce9d5f[0]].done++;_0xa439c9[_0xce9d5f[0]].seen+=_0x92c202.seen;_0xa439c9[_0xce9d5f[0]].right+=_0x92c202.right;});var exams=_0x3888ab.exams||[];var _0x6c4977=exams.length?Math.max.apply(null,exams.map(function(_0x2d2b6c){return _0x2d2b6c.total;})):null;var _0x607aa0=Object.keys(_0x757ef2()).length;_0x355e59("myStats").innerHTML='<div class="stat"><b>'+seen+'</b><span>答题总数（次）</span></div>'+'<div class="stat"><b>'+(seen?Math.round(right/seen*100)+"%":"–")+'</b><span>总正确率</span></div>'+'<div class="stat"><b>'+_0x35c45a()+' 天</b><span>连续学习</span></div>'+'<div class="stat"><b>'+(_0x6c4977===null?"–":_0x6c4977)+'</b><span>模拟最高分</span></div>'+'<div class="stat"><b>'+done+'</b><span>做过的题目</span></div>'+'<div class="stat"><b>'+wrong+'</b><span>错题待重做</span></div>'+'<div class="stat"><b>'+exams.length+'</b><span>模拟次数</span></div>'+'<div class="stat"><b>'+_0x607aa0+' 天</b><span>累计学习天数</span></div>';var _0x7665fd="";Object.keys(_0x8d747c).forEach(function(_0x0355e9){var _0x30c25b=_0xa439c9[_0x0355e9];_0x7665fd+='<div class="subjrow"><span>'+_0x8d747c[_0x0355e9]+'</span><span class="r">做过 '+_0x30c25b.done+" 题"+(_0x30c25b.seen?" · 正确率 "+Math.round(_0x30c25b.right/_0x30c25b.seen*100)+"%":" · 还没做过")+"</span></div>";});_0x355e59("mySubj").innerHTML=_0x7665fd;if(!exams.length){_0x355e59("myExams").innerHTML='<div class="empty">还没做过整卷模拟，去「试卷」页做一套吧。</div>';}else{var _0x9d48f1="";exams.slice(-10).reverse().forEach(function(_0x2d2b6c){_0x9d48f1+='<div class="histrow"><span>'+_0x4e5b97(_0x2d2b6c.date)+'</span><span class="r"><b>'+_0x2d2b6c.total+" 分</b> · 用时 "+_0x4fc7b6(_0x2d2b6c.duration)+"</span></div>";});_0x355e59("myExams").innerHTML=_0x9d48f1;}var _0xc47ff6=(_0x3888ab.history||[]).slice(-15).reverse();if(!_0xc47ff6.length){_0x355e59("myHistory").innerHTML='<div class="empty">还没有动态。刷完一组题或做完一套卷，这里会记下来。</div>';}else{var _0xa06515="";_0xc47ff6.forEach(function(_0x989d1e){var _0x4d5f3f=new Date(_0x989d1e.ts);var _0xaff0d6=_0x3694a0(_0x4d5f3f)+" "+(_0x4d5f3f.getHours()<10?"0":"")+_0x4d5f3f.getHours()+":"+(_0x4d5f3f.getMinutes()<10?"0":"")+_0x4d5f3f.getMinutes();_0xa06515+='<div class="histrow"><span>'+(_0x989d1e.type==="exam"?"📝 ":"✏️ ")+_0x4e5b97(_0x989d1e.detail)+'</span><span class="r">'+_0xaff0d6+"</span></div>";});_0x355e59("myHistory").innerHTML=_0xa06515;}}var _0xb1dc75="https://abacus.jasoncameron.dev";var _0x4a9a50="xiaochuan-danzhao";var _0x777e1f={opens:null,quiz:null};function _0x6abbdc(key){try{fetch(_0xb1dc75+"/hit/"+_0x4a9a50+"/"+key,{cache:"no-store"}).then(function(_0x1d1754){return _0x1d1754.json();}).then(function(_0x4d5f3f){if(_0x4d5f3f&&typeof _0x4d5f3f.value==="number")_0x777e1f[key]=_0x4d5f3f.value;}).catch(function(){});}catch(_0x2d2b6c){}}function _0xeaf26e(key){return new Promise(function(_0x7c776c){var done=false;var _0xc6517c=setTimeout(function(){if(!done){done=true;_0x7c776c(null);}},6000);try{fetch(_0xb1dc75+"/get/"+_0x4a9a50+"/"+key,{cache:"no-store"}).then(function(_0x1d1754){if(_0x1d1754.status===404)return{value:0};if(!_0x1d1754.ok)throw new Error("http "+_0x1d1754.status);return _0x1d1754.json();}).then(function(_0x4d5f3f){if(done)return;done=true;clearTimeout(_0xc6517c);_0x7c776c(_0x4d5f3f&&typeof _0x4d5f3f.value==="number"?_0x4d5f3f.value:null);}).catch(function(){if(!done){done=true;clearTimeout(_0xc6517c);_0x7c776c(null);}});}catch(_0x2d2b6c){if(!done){done=true;clearTimeout(_0xc6517c);_0x7c776c(null);}}});}function _0xa33851(){var seen=0,right=0;Q.forEach(function(_0xce9d5f,_0xbcb30c){var _0x92c202=_0x3888ab.stats[_0x61bc0c(_0xbcb30c)];if(_0x92c202&&_0x92c202.seen){seen+=_0x92c202.seen;right+=_0x92c202.right;}});_0x355e59("statLocalTotal").textContent=seen;_0x355e59("statLocalAcc").textContent=seen?Math.round(right/seen*100)+"%":"–";_0x355e59("statOpens").textContent=_0x777e1f.opens===null?"…":_0x777e1f.opens;_0x355e59("statQuiz").textContent=_0x777e1f.quiz===null?"…":_0x777e1f.quiz;_0x355e59("statNote").textContent="正在读取累计次数…";Promise.all([_0xeaf26e("opens"),_0xeaf26e("quiz")]).then(function(_0x986ee0){if(_0x986ee0[0]!==null)_0x777e1f.opens=_0x986ee0[0];if(_0x986ee0[1]!==null)_0x777e1f.quiz=_0x986ee0[1];_0x355e59("statOpens").textContent=_0x777e1f.opens===null?"—":_0x777e1f.opens;_0x355e59("statQuiz").textContent=_0x777e1f.quiz===null?"—":_0x777e1f.quiz;_0x355e59("statNote").textContent=(_0x986ee0[0]===null||_0x986ee0[1]===null)?"联网读取累计次数失败（可能没网或接口暂时不可用），先显示本机数据，刷题和考试不受影响。":"累计次数已更新。没网时这里会显示上次读到的数字或本机数据。";});}_0x355e59("goStats").addEventListener("click",function(){_0x7242d4("stats");});_0x355e59("statBack").addEventListener("click",function(){_0x7242d4("my");});_0x355e59("statRefresh").addEventListener("click",_0xa33851);function download(name,_0x8d4bce,type){var _0xbef962=new Blob([_0x8d4bce],{type:type});var _0x7b57a2=document.createElement("a");_0x7b57a2.href=URL.createObjectURL(_0xbef962);_0x7b57a2.download=name;document.body.appendChild(_0x7b57a2);_0x7b57a2.click();setTimeout(function(){URL.revokeObjectURL(_0x7b57a2.href);_0x7b57a2.remove();},500);}function _0xeec439(){if(!_0x000bc7){_0xd941b6("先登录再导出");return;}var _0x4983a2={app:"danzhao-beikao",version:1,username:_0x000bc7,exportedAt:new Date().toISOString(),data:_0x3888ab};download("广西单招备考账号备份-"+_0x000bc7+".json",JSON.stringify(_0x4983a2,null,2),"application/json");_0xd941b6("账号数据已导出，保管好这个文件");}var _0x50a799=null;function _0x8fb9ac(_0xfaddfb){var _0x99957c=_0xfaddfb.files[0];if(!_0x99957c)return;var _0x1d1754=new FileReader();_0x1d1754.onload=function(){try{var _0x30c25b=JSON.parse(_0x1d1754.result),data=null,fromUser="",_0xaff0d6="";if(_0x30c25b&&_0x30c25b.data&&_0x30c25b.data.stats){data=_0x30c25b.data;fromUser=_0x30c25b.username||"";_0xaff0d6=_0x30c25b.exportedAt||"";}else if(_0x30c25b&&_0x30c25b.stats&&_0x30c25b.checks){data=_0x30c25b;}if(!data||!data.stats||typeof data.stats!=="object")throw new Error("bad file");_0x50a799=_0xd729e2(data);var _0xa78598=Object.keys(_0x50a799.stats).length;var _0x7e8e44=_0x50a799.exams.length;_0x355e59("importConfirmText").textContent="这个备份"+(fromUser?"来自账号「"+fromUser+"」":"是旧版进度文件")+(_0xaff0d6?"，导出于 "+_0xaff0d6.slice(0,10):"")+"，包含 "+_0xa78598+" 道题的答题记录、"+_0x7e8e44+" 次模拟成绩。"+"导入会覆盖当前账号「"+_0x000bc7+"」现有的数据，确定吗？";_0x355e59("importConfirm").classList.remove("hidden");_0x7242d4("my");}catch(_0x2d2b6c){_0xd941b6("文件不对，导入失败");}};_0x1d1754.readAsText(_0x99957c);_0xfaddfb.value="";}document.addEventListener("contextmenu",function(_0x2d2b6c){_0x2d2b6c.preventDefault();});document.addEventListener("selectstart",function(_0x2d2b6c){var _0x4ee148=_0x2d2b6c.target;if(_0x4ee148&&(_0x4ee148.tagName==="INPUT"||_0x4ee148.tagName==="TEXTAREA"))return;_0x2d2b6c.preventDefault();});document.addEventListener("dragstart",function(_0x2d2b6c){_0x2d2b6c.preventDefault();});_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x355e59("bankInfo").textContent=Q.length?("题库共"+(function(){var seen={},n=0;Q.forEach(function(q){if(q[6]&&q[6]!=="judge"){if(seen[q[6]])return;seen[q[6]]=1;}n++;});return n;})()+"道，选「综合大题」就能单练。"):"题库在云端，首次打开会自动同步，同步后没网也能刷。";_0x3a2afd(_0x5800a3()?"login":"register");_0x6abbdc("opens");/* 整卷中断恢复:每次渲染(答题/翻页/标记后)把items+answers+pos+flags+已用时存dz_exam_draft;恢复时重建考试状态,渲染按answers回放已选选项(sel)。交卷/放弃清草稿。 */function _0xdzExamSave(){try{if(!_0xdabc06||_0xdabc06.submitted)return false;var _c=_0x349426();var _d={v:2,at:Date.now(),user:_0x000bc7||"",answered:_c.answered,partial:_c.partial,pos:_0xdabc06.pos,flags:_0xdabc06.flags,limit:_0xdabc06.limit,elapsed:Math.max(0,Math.round((Date.now()-_0xdabc06.startedAt)/1000)),items:_0xdabc06.items,answers:_0xdabc06.answers};try{localStorage.setItem("dz_exam_draft",JSON.stringify(_d));}catch(e){_d.answers=_d.answers.map(function(a){return Array.isArray(a)?a.map(function(x){return{t:(x&&x.t)||"",sk:""};}):a;});try{localStorage.setItem("dz_exam_draft",JSON.stringify(_d));}catch(e2){return false;}}return true;}catch(e){return false;}}function _0xdzExamClear(){try{localStorage.removeItem("dz_exam_draft");}catch(e){}}function _0xdzExamResume(){try{var _d=JSON.parse(localStorage.getItem("dz_exam_draft")||"null");if(!_d||!Array.isArray(_d.items)||!_d.items.length||!Array.isArray(_d.answers))return false;if(Q.length<76||!window.__dzOpen||!window.__dzOpen.bank.length)return false;if(_d.user&&_0x000bc7&&_d.user!==_0x000bc7)return false;var _items=[],_answers=[];for(var i=0;i<_d.items.length;i++){var it=_d.items[i]||{};if(it.kind==="comp"){if(!it.openId)return false;var _ci={kind:"comp",subj:it.subj,openId:it.openId,score:15};_items.push(_ci);var _a=Array.isArray(_d.answers[i])?_d.answers[i]:[];_answers.push(window.__dzOpen.emptyAnswers(_ci).map(function(_e,j){var x=_a[j];return{t:(x&&x.t)||"",sk:(x&&typeof x.sk==="string"&&/^data:image\//.test(x.sk))?x.sk:""};}));}else{if(!(it.qi>=0&&it.qi<Q.length))return false;_items.push({kind:it.kind==="judge"?"judge":"single",subj:it.subj||Q[it.qi][0],qi:it.qi,score:3});var _v=_d.answers[i];_answers.push(typeof _v==="number"&&_v>=0&&_v<=(Q[it.qi][3]||[]).length-1?_v:null);}}if(_0xdabc06&&_0xdabc06.timerId)clearInterval(_0xdabc06.timerId);_0xdabc06={items:_items,answers:_answers,flags:(_d.flags&&typeof _d.flags==="object")?_d.flags:{},pos:Math.min(Math.max(0,_d.pos||0),_items.length-1),startedAt:Date.now()-Math.max(0,_d.elapsed||0)*1000,limit:+_d.limit||0,timerId:null,submitted:false,result:null,warned:{}};_0x355e59("examSetup").classList.add("hidden");_0x355e59("examResult").classList.add("hidden");_0x355e59("examPlay").classList.remove("hidden");_0x355e59("answerCard").classList.add("hidden");_0x355e59("examTimeLabel").textContent=_0xdabc06.limit>0?"剩余时间":"已用时间（不限时）";_0x7242d4("exam");_0x0439d4();_0x373395();_0xdabc06.timerId=setInterval(_0x373395,1000);_0xd941b6("已恢复未完成的试卷，已答答案都在");return true;}catch(e){return false;}}window.__dzExamSaveDraft=_0xdzExamSave;window.__dzExamResumeDraft=_0xdzExamResume;window.__dzExamClearDraft=_0xdzExamClear;window.__dzBridge={accounts:function(){return _0x9ae30d;},current:function(){return _0x000bc7;},data:function(){return _0x3888ab;},mode:function(){return _0x4a59b6;},enter:function(u){_0x3af29a(u);},saveAccounts:function(){_0x0464bc();},hash:_0xd53ca6,salt:_0x442cd0,normalize:_0xd729e2,empty:_0xca4a45,setMode:_0x3a2afd,legacy:function(){return legacyData;},clearLegacy:function(){legacyData=null;try{localStorage.removeItem(_0x452e81);}catch(e){}},bank:function(){return Q;},addQuestions:function(list){list.forEach(function(q){Q.push(q);});},refresh:function(){_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();},applyData:function(u,d){_0x9ae30d.users[u].data=_0xd729e2(d);if(_0x000bc7===u)_0x3888ab=_0x9ae30d.users[u].data;_0x0464bc();_0x84e2d9();_0x23fa49();_0x5854e2();_0x68e85a();_0xcde509();_0x027794();}};</script>
 
 <script>
 (function(){
@@ -6276,12 +6300,13 @@ function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
             +(at.max?"，总分 "+at.score+" / "+at.max+"分":"")
             +"，已保存，联网后自动同步。";
           if(typeof toast==="function")toast("AI 重新打分完成（"+actualName+"）");
-        }).catch(function(){
+        }).catch(function(e){
+          try{var _m=String((e&&e.message)||"");window.__dzLastGradeErr=/切回自动|需登录/.test(_m)?_m:"没网或接口忙";}catch(_e){}
           clearInterval(busyTimer);
           regradeBusy=false;
           regradeBtn.disabled=false;
           var st=$("paperRegradeStatus");
-          if(st)st.textContent="重新打分失败（没网或接口忙），原分数保留不变。可以再点「AI 重新打分」试一次。";
+          if(st)st.textContent="重新打分失败（"+(window.__dzLastGradeErr||"没网或接口忙")+"），原分数保留不变。可以再点「AI 重新打分」试一次。";
         });
     });
   }
@@ -6423,7 +6448,7 @@ function bankTotal(){
   return window.Q?dzWholeCount(window.Q):0;
 }
 /* 题数统一口径（动态计算，不写死）：总题数 = 章节单选/判断 + 综合大题整组 + 开放大题整组。
-   当前云端为 3720+93+53=3866；bankTotal 只含前两部分（同步比对用），
+   当前云端为 3720+93+57=3870（manifest v97）；bankTotal 只含前两部分（同步比对用），
    界面展示总题数一律用 dzUiTotal 把开放大题算进来。 */
 function dzOpenCount(){
   return (window.__dzOpen&&Array.isArray(window.__dzOpen.bank))?window.__dzOpen.bank.length:0;
@@ -6511,11 +6536,12 @@ function dzRemapStats(oldQ,newQ){
     if(bridge&&bridge.legacy)collect(bridge.legacy());
     function put(next,nk,r){
       var cur=next[nk];
-      if(!cur){next[nk]={seen:r.seen||0,right:r.right||0,wrong:r.wrong||0,streak:r.streak||0,inWrong:!!r.inWrong};return;}
+      if(!cur){next[nk]={seen:r.seen||0,right:r.right||0,wrong:r.wrong||0,streak:r.streak||0,inWrong:!!r.inWrong,nextReview:r.nextReview||0,stage:r.stage||0};return;}
       /* 不同旧题撞到同一新键时次数相加，历史总量不缩水 */
       next[nk]={seen:cur.seen+(r.seen||0),right:cur.right+(r.right||0),
         wrong:cur.wrong+(r.wrong||0),streak:Math.max(cur.streak||0,r.streak||0),
-        inWrong:!!(cur.inWrong||r.inWrong)};
+        inWrong:!!(cur.inWrong||r.inWrong),
+        nextReview:Math.max(cur.nextReview||0,r.nextReview||0),stage:Math.max(cur.stage||0,r.stage||0)};
     }
     datas.forEach(function(d){
       var next={};
@@ -7007,7 +7033,18 @@ function paperPartialCount(){
     if(window.__dzOpen&&window.__dzOpen.isPartial&&window.__dzOpen.isPartial(it,cur.openAnswers[i]))n++;});
   return n;
 }
+var DZ_DAILY_DRAFT="dz_daily_draft_v1";
+function dzDailyDraftSave(){
+  try{
+    if(!cur||cur.finished||!cur.paper)return;
+    var d={v:1,at:Date.now(),key:paperKey(cur.paper),user:localDoneUser()||"",pos:cur.pos,answers:cur.answers,openAnswers:cur.openAnswers};
+    try{localStorage.setItem(DZ_DAILY_DRAFT,JSON.stringify(d));}
+    catch(e){d.openAnswers=(d.openAnswers||[]).map(function(a){return (a||[]).map(function(x){return{t:(x&&x.t)||"",sk:""};});});localStorage.setItem(DZ_DAILY_DRAFT,JSON.stringify(d));}
+  }catch(e){}
+}
+function dzDailyDraftClear(){try{localStorage.removeItem(DZ_DAILY_DRAFT);}catch(e){}}
 function paintPaperPos(){
+  dzDailyDraftSave();
   var total=paperTotalItems(),done=paperAnsweredCount();
   var _part=paperPartialCount();
   $("dPos").textContent="第 "+(cur.pos+1)+" / "+total+" 题 · 已答完 "+done+" / "+total+" 题"+(_part?" · 部分答 "+_part+" 题":"");
@@ -7022,6 +7059,14 @@ function startPaper(pp){
   }).filter(Boolean);
   cur={paper:pp,pos:0,answers:[],openItems:openItems,
     openAnswers:openItems.map(function(it){return window.__dzOpen.emptyAnswers(it);}),finished:false};
+  try{
+    var _dd=JSON.parse(localStorage.getItem(DZ_DAILY_DRAFT)||"null");
+    if(_dd&&_dd.key===paperKey(pp)&&(_dd.user||"")===(localDoneUser()||"")){
+      if(Array.isArray(_dd.answers))_dd.answers.forEach(function(a,i){if(i<pp.questions.length&&Number.isInteger(a)&&a>=0&&a<pp.questions[i][3].length)cur.answers[i]=a;});
+      if(Array.isArray(_dd.openAnswers))_dd.openAnswers.forEach(function(a,i){if(i<cur.openAnswers.length&&Array.isArray(a))a.forEach(function(x,j){if(j<cur.openAnswers[i].length&&x&&typeof x==="object")cur.openAnswers[i][j]={t:String(x.t||"").slice(0,5000),sk:typeof x.sk==="string"&&x.sk.length<2000000?x.sk:""};});});
+      if(Number.isInteger(_dd.pos))cur.pos=Math.max(0,Math.min(pp.questions.length+openItems.length-1,_dd.pos));
+    }
+  }catch(e){}
   $("examSetup").classList.add("hidden");
   if($("paperRecordsPage"))$("paperRecordsPage").classList.add("hidden");
   $("examPlay").classList.add("hidden");
@@ -7092,7 +7137,7 @@ function askSubmitPaper(){
   fb.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
 function finishPaper(){
-  if(!cur||cur.finished)return;cur.finished=true;
+  if(!cur||cur.finished)return;cur.finished=true;dzDailyDraftClear();
   var total=paperTotalItems(),objTotal=cur.paper.questions.length,me=localDoneUser(),realMe=currentUser(),keys=["A","B","C","D","E","F"];
   var objRight=0;
   cur.paper.questions.forEach(function(q,i){if(cur.answers[i]===q[4])objRight++;});
@@ -7169,11 +7214,12 @@ function finishPaper(){
 }
 function askQuitPaper(){
   /* 每日试卷返回/系统返回：已答题先确认，与整卷放弃一致，不直接丢进度 */
+  dzDailyDraftSave();
   if(!cur||cur.finished||paperAnsweredCount()===0){quitPaper();return;}
   var done=paperAnsweredCount(),total=paperTotalItems();
   if(window.dzConfirm){
-    window.dzConfirm("已答 "+done+" / "+total+" 题，现在返回会丢掉本卷进度，确定放弃本卷吗？",
-      {title:"放弃本卷？",confirmText:"放弃并返回",cancelText:"继续做",danger:true})
+    window.dzConfirm("已答 "+done+" / "+total+" 题，进度已保存，下次进入这套卷会接着做。",
+      {title:"保存进度并返回？",confirmText:"保存并返回",cancelText:"继续做"})
       .then(function(ok){if(ok)quitPaper();});
   }else quitPaper();
 }
@@ -7198,9 +7244,9 @@ if($("dQuit"))$("dQuit").addEventListener("click",askQuitPaper);
 
 
 /* ---------- 云端账号同步 / 同步云端题库 / 软件更新（0.5.1） ---------- */
-var APP_VERSION="0.6.24";window.__dzAppVersion=APP_VERSION;
+var APP_VERSION="0.6.25";window.__dzAppVersion=APP_VERSION;
 /* versionCode 必须与 AndroidManifest 同步；优先读原生包信息，杜绝发版漏改写死值导致同版本反复弹更新 */
-var APP_VERSION_CODE=73;
+var APP_VERSION_CODE=82;
 try{if(window.DanZhaoNative&&DanZhaoNative.getVersionCode){var _nativeVc=parseInt(DanZhaoNative.getVersionCode(),10);if(_nativeVc>0)APP_VERSION_CODE=_nativeVc;}}catch(e){}
 window.__dzAppVersionCode=APP_VERSION_CODE;
 /* 检查更新多地址轮询（0.5.9）：以前只查 raw 一个地址，它被 CDN/WebView 缓存住时，
@@ -7453,7 +7499,7 @@ function normalizePkg(p){
   Object.keys(rawStats).slice(0,3000).forEach(function(k){
     if(!/^[A-Za-z0-9_.:-]{1,80}$/.test(k))return;var r=dzObj(rawStats[k]);
     var seen=dzNum(r.seen,100000),right=Math.min(dzNum(r.right,100000),seen),wrong=Math.min(dzNum(r.wrong,100000),seen);
-    stats[k]={seen:seen,right:right,wrong:wrong,streak:dzNum(r.streak,100000),inWrong:!!r.inWrong};
+    stats[k]={seen:seen,right:right,wrong:wrong,streak:dzNum(r.streak,100000),inWrong:!!r.inWrong,nextReview:dzNum(r.nextReview,9999999999999),stage:dzNum(r.stage,3)};
   });
   var checks=Object.create(null),rawChecks=dzObj(d.checks);
   Object.keys(rawChecks).slice(0,400).forEach(function(day){
@@ -7529,7 +7575,7 @@ function hashPkg(pkg){
   Object.keys(c.accountData.stats).forEach(function(k){
     var r=c.accountData.stats[k]||{};
     c.accountData.stats[k]={seen:r.seen||0,right:r.right||0,wrong:r.wrong||0,
-      streak:r.streak||0,inWrong:!!r.inWrong};
+      streak:r.streak||0,inWrong:!!r.inWrong,nextReview:r.nextReview||0,stage:r.stage||0};
   });
   /* 计划只比核心字段：本机存的是清洗后的计划，云端可能带多余字段，
      字段集合不同也会让哈希永远对不上、反复同步。 */
@@ -7590,11 +7636,12 @@ function mergePackages(a,b){
   [a.accountData.stats,b.accountData.stats].forEach(function(src){
     Object.keys(src).forEach(function(k){
       var r=src[k]||{},cur=stats[k];
-      if(!cur){stats[k]={seen:r.seen||0,right:r.right||0,wrong:r.wrong||0,streak:r.streak||0,inWrong:!!r.inWrong};return;}
+      if(!cur){stats[k]={seen:r.seen||0,right:r.right||0,wrong:r.wrong||0,streak:r.streak||0,inWrong:!!r.inWrong,nextReview:r.nextReview||0,stage:r.stage||0};return;}
       var pick=(r.seen||0)>=cur.seen?r:cur;
       stats[k]={seen:Math.max(cur.seen,r.seen||0),right:Math.max(cur.right,r.right||0),
         wrong:Math.max(cur.wrong,r.wrong||0),streak:pick.streak||0,
-        inWrong:(r.seen||0)>cur.seen?!!r.inWrong:(cur.seen>(r.seen||0)?!!cur.inWrong:!!(cur.inWrong||r.inWrong))};
+        inWrong:(r.seen||0)>cur.seen?!!r.inWrong:(cur.seen>(r.seen||0)?!!cur.inWrong:!!(cur.inWrong||r.inWrong)),
+        nextReview:pick.nextReview||0,stage:pick.stage||0};
     });
   });
   out.accountData.stats=stats;
@@ -9738,11 +9785,25 @@ function cloudInit(){
      B->C->旧 /api/grade（绝不并行双发扣额度）；新接口不可用静默降级现线路。
    不新增全文档观察器，不改启动撤屏。 */
 var SYNC_B_BASE="https://danzhao-beikao.pages.dev/api/sync";
-var SYNC_C_BASE="https://danzhao-beikao.pages.dev/api/sync-c"; /* C 数据独立存 Neon，入口经官网域名转发（国内直连 Neon 连不上） */
+/* B 双入口：官网 Pages（入口0）+ 独立 Worker 直连（入口1，绑同一个 D1，源码
+   three-server/cloudflare/worker-b/）。直连域名预埋如下：部署时 Worker 必须命名
+   danzhao-b、账号 workers.dev 子域须为 liaojiazhou；子域不同只改下面两行常量。
+   Worker 未部署前直连试探失败自动切回官网，不影响使用。 */
+var SYNC_B_DIRECT="https://danzhao-b.liaojiazhou.workers.dev/api/sync";
+/* C 双入口：官网转发（国内已知可达）+ Neon 直连（主官网挂时兜底，国内是否可达待真机确认）。
+   B/C 任一入口失败自动切另一条，记住上次通的入口下次先走。 */
+var SYNC_C_BASE="https://danzhao-beikao.pages.dev/api/sync-c";
+var SYNC_C_DIRECT="https://br-polished-flower-bisgovqi-sync.compute.c-5.ap-southeast-1.aws.neon.tech";
 var FEAT_B_BASE="https://danzhao-beikao.pages.dev/api/features";
+var FEAT_B_DIRECT="https://danzhao-b.liaojiazhou.workers.dev/api/features";
 var FEAT_C_BASE="https://danzhao-beikao.pages.dev/api/features-c";
+var FEAT_C_DIRECT="https://br-polished-flower-bisgovqi-features.compute.c-5.ap-southeast-1.aws.neon.tech";
+var SYNC_B_PROXY="https://danzhao-proxy2.pages.dev/b/api/sync",FEAT_B_PROXY="https://danzhao-proxy2.pages.dev/b/api/features";
+var SYNC_C_PROXY="https://danzhao-proxy2.pages.dev/c-sync",FEAT_C_PROXY="https://danzhao-proxy2.pages.dev/c-features";
+var SYNC_B_BASES=[SYNC_B_BASE,SYNC_B_PROXY,SYNC_B_DIRECT],FEAT_B_BASES=[FEAT_B_BASE,FEAT_B_PROXY,FEAT_B_DIRECT];
+var SYNC_C_BASES=[SYNC_C_BASE,SYNC_C_PROXY,SYNC_C_DIRECT],FEAT_C_BASES=[FEAT_C_BASE,FEAT_C_PROXY,FEAT_C_DIRECT];
 var TRI_QUEUE_KEY="danzhao_tri_queue_v1",TRI_STATE_KEY="danzhao_tri_state_v1";
-var TRI_BASES={B:SYNC_B_BASE,C:SYNC_C_BASE},FEAT_BASES={B:FEAT_B_BASE,C:FEAT_C_BASE};
+var TRI_BASES={B:SYNC_B_BASES,C:SYNC_C_BASES},FEAT_BASES={B:FEAT_B_BASES,C:FEAT_C_BASES};
 var triProbeCache={},triHealthCache={sync:{},feat:{}},triHealBusy={},triFlushBusy=false;
 function triQueueRaw(){var q=load(TRI_QUEUE_KEY,[]);return Array.isArray(q)?q:[];}
 /* 旧队列条目 {eventId,hash,username,ts,b,c} 升级为分台条目，最新快照覆盖旧的 */
@@ -9790,8 +9851,35 @@ function triTokens(sess){
   if(sess){[sess.triOwnToken,sess.access_token].forEach(function(t){if(t&&out.indexOf(t)===-1)out.push(t);});}
   return out;
 }
-/* 统一请求：HTML（未部署的 SPA 兜底页）与非 JSON 一律不当接口成功 */
-function triCall(base,path,body,token,ms,keepalive){
+/* 统一请求：HTML（未部署的 SPA 兜底页）与非 JSON 一律不当接口成功。
+   base 可为入口数组（B/C 双入口）：读请求（GET）两条并行竞速、先通先用；
+   写请求顺序切换——先试上次通的入口（短超时封顶，免得主入口挂时等满），
+   网络失败/HTML/502-504 才切另一条；4xx 是服务端明确答复，不切换不重发。
+   同一请求体（含 eventId）原样重发，服务端按 eventId 去重，不会重复写。
+   两条都失败时若首条只是被短超时截断，再用完整超时补试首条一次（慢但通的线路不误杀）。 */
+var TRI_ENTRY_KEY="danzhao_tri_entry_v1";
+function triEntryPref(bases){
+  try{var m=JSON.parse(localStorage.getItem(TRI_ENTRY_KEY)||"{}");
+    var v=m[bases[0]];if(v===0||v===1||v===2)return v;}catch(e){}
+  return 0;
+}
+function triEntryRemember(bases,idx){
+  try{var m=JSON.parse(localStorage.getItem(TRI_ENTRY_KEY)||"{}");
+    m[bases[0]]=idx;localStorage.setItem(TRI_ENTRY_KEY,JSON.stringify(m));}catch(e){}
+  try{renderTriServers();}catch(e){}
+}
+function triEntryOrder(bases){
+  if(!Array.isArray(bases))return[bases];
+  var p=triEntryPref(bases);
+  return bases.map(function(b,i){return{base:b,idx:i};})
+    .sort(function(a,b){return (a.idx===p?0:1)-(b.idx===p?0:1);});
+}
+function triEntryLabel(bases,labels){
+  if(!Array.isArray(bases))return"";
+  labels=labels||["官网转发","备用入口","直连"];
+  return labels[triEntryPref(bases)]||labels[0];
+}
+function triCallOne(base,path,body,token,ms,keepalive){
   var opt={method:body===undefined?"GET":"POST",cache:"no-store",
     headers:{"Content-Type":"application/json"}};
   if(token)opt.headers.Authorization="Bearer "+token;
@@ -9805,6 +9893,40 @@ function triCall(base,path,body,token,ms,keepalive){
       return{status:r.status,ok:!!r.ok&&!html&&(!data||data.ok!==false),data:data,html:html};
     });
   }).catch(function(e){return{status:0,ok:false,data:null,error:String((e&&e.message)||e)};});
+}
+function triEntryRetryable(r){
+  return !r.ok&&(r.status===0||r.html||r.status===502||r.status===503||r.status===504);
+}
+function triCall(base,path,body,token,ms,keepalive){
+  if(!Array.isArray(base)||base.length<2)
+    return triCallOne(Array.isArray(base)?base[0]:base,path,body,token,ms,keepalive);
+  var order=triEntryOrder(base),full=ms||8000;
+  if(body===undefined){ /* 读请求并行竞速 */
+    return new Promise(function(resolve){
+      var left=order.length,last=null,done=false;
+      order.forEach(function(e){
+        triCallOne(e.base,path,body,token,full,keepalive).then(function(r){
+          if(done)return;
+          if(r.ok){done=true;triEntryRemember(base,e.idx);r.entry=e.idx;resolve(r);return;}
+          last=r;if(--left===0)resolve(last);
+        });
+      });
+    });
+  }
+  var cap=Math.min(full,5000),i=0,last=null;
+  function attempt(){
+    var e=order[i],ms=i===0?cap:full;
+    return triCallOne(e.base,path,body,token,ms,keepalive).then(function(r){
+      if(r.ok){triEntryRemember(base,e.idx);r.entry=e.idx;return r;}
+      if(!triEntryRetryable(r))return r;
+      last=r;i++;
+      if(i<order.length)return attempt();
+      if(cap<full&&last.status===0)return triCallOne(order[0].base,path,body,token,full,keepalive).then(function(r3){
+        if(r3.ok){triEntryRemember(base,order[0].idx);r3.entry=order[0].idx;return r3;}return last;});
+      return last;
+    });
+  }
+  return attempt();
 }
 /* 自有令牌优先，401/403 再退 A 令牌（旧服务端只认 A 令牌，向后兼容） */
 function triCallAuth(base,path,body,sess,ms,keepalive){
@@ -10284,9 +10406,10 @@ function triStatsListMerge(aData){
     });
   });
 }
-/* AI 豆包顺序故障转移：B features -> C features -> 旧 /api/grade，同 eventId，不并行 */
+/* AI 豆包顺序故障转移：B features -> C features -> A grade-answer -> 旧 /api/grade，
+   同 eventId，顺序尝试不并行（防双扣额度）。 */
 function triGradeDoubao(items,sess,timeoutMs,outerSignal){
-  var eventId=triEventId(),deadline=Date.now()+Math.max(20000,timeoutMs||25000);
+  var eventId=triEventId(),deadline=Date.now()+Math.max(35000,timeoutMs||35000);
   function valid(data){
     return data&&Array.isArray(data.grades)&&data.grades.length===items.length
       &&data.grades.every(function(g,i){
@@ -10297,18 +10420,24 @@ function triGradeDoubao(items,sess,timeoutMs,outerSignal){
           });
       });
   }
-  function attempt(url,capMs,withEvent){
+  function attempt(url,capMs,withEvent,opts){
+    opts=opts||{};
     var remain=deadline-Date.now();
-    if(remain<2500)return Promise.reject(new Error("grade-deadline"));
+    var budget=Math.min(capMs,remain-(opts.reserveMs||0));
+    if(remain<2500||budget<2500)return Promise.reject(new Error("grade-deadline"));
     var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-    var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(capMs,remain));
+    var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},budget);
     if(outerSignal&&ctrl){
       if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
       else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});
     }
     var headers={"Content-Type":"application/json"};
-    var toks=triTokens(sess);if(toks.length)headers.Authorization="Bearer "+toks[0];
-    var body={provider:"doubao",items:items};if(withEvent)body.eventId=eventId;
+    if(opts.apikey)headers.apikey=KEY;
+    var tok=opts.token!==undefined?opts.token:(triTokens(sess)[0]||"");
+    if(tok)headers.Authorization="Bearer "+tok;
+    var body={};
+    if(opts.provider!==null)body.provider=opts.provider||"doubao";
+    body.items=items;if(withEvent)body.eventId=eventId;
     return fetch(url,{method:"POST",headers:headers,body:JSON.stringify(body),
       signal:ctrl?ctrl.signal:undefined}).then(function(r){
       clearTimeout(timer);
@@ -10321,14 +10450,40 @@ function triGradeDoubao(items,sess,timeoutMs,outerSignal){
   }
   return triProbeHealth("feat",false).then(function(health){
     var chain=Promise.reject(new Error("grade-start"));
-    if(health.B&&health.B.ok)chain=chain.catch(function(){return attempt(FEAT_B_BASE+"/grade",12000,true);});
-    if(health.C&&health.C.ok)chain=chain.catch(function(){
+    if(health.B&&health.B.ok)triEntryOrder(FEAT_B_BASES).forEach(function(e,ei){
+      chain=chain.catch(function(){
+        if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
+        /* 整卷6组服务端2并发,首入口给足18秒,8秒封顶会误杀再切同台入口重复打 */
+        return attempt(e.base+"/grade",ei===0?18000:8000,true).then(function(d){
+          triEntryRemember(FEAT_B_BASES,e.idx);return d;
+        });
+      });
+    });
+    if(health.C&&health.C.ok)triEntryOrder(FEAT_C_BASES).forEach(function(e,ei){
+      chain=chain.catch(function(){
+        if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
+        return attempt(e.base+"/grade",ei===0?15000:8000,true).then(function(d){
+          triEntryRemember(FEAT_C_BASES,e.idx);return d;
+        });
+      });
+    });
+    /* A 台 grade-answer（Supabase Edge Function）：2026-12-24 线上实测无豆包，
+       provider=doubao 会被忽略，实际智谱主打分、含草图走白鹿、失败互回退；
+       故 A 段不传 provider 用服务端默认，响应 provider/model 为准（调用方按实际标注）。
+       只认 A 令牌：triOnly 会话的 access_token 是 B/C 自有令牌，拿去 A 必 401，直接跳过。
+       A 函数不认 eventId 去重（带上无害）；预留 4 秒给旧线路兜底，不把 deadline 吃光。 */
+    var aSess=sess||triStoredSession();
+    if(aSess&&!aSess.triOnly&&aSess.access_token)chain=chain.catch(function(){
       if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
-      return attempt(FEAT_C_BASE+"/grade",8000,true);
+      return attempt(SB+"/functions/v1/grade-answer",12000,true,
+        {provider:null,token:aSess.access_token,apikey:true,reserveMs:6000});
     });
     return chain.catch(function(e){
       if(outerSignal&&outerSignal.aborted)throw e;
-      return attempt("https://danzhao-beikao.pages.dev/api/grade",15000,true);
+      /* 旧 /api/grade 只认A台令牌,B/C自有令牌必401:有A令牌才试,没有直接抛原错不浪费时间 */
+      if(aSess&&!aSess.triOnly&&aSess.access_token)
+        return attempt("https://danzhao-beikao.pages.dev/api/grade",15000,true,{token:aSess.access_token});
+      throw e;
     });
   });
 }
@@ -10413,7 +10568,7 @@ window.__dzTri={
   heal:triHeal,loginBC:triLoginBC,writeData:triWriteData,flushQueue:triFlushQueue,
   queue:triQueue,state:triState,featureWrite:triFeatureWrite,
   featureLeaderboard:triFeatureLeaderboard,statsListMerge:triStatsListMerge,
-  gradeDoubao:triGradeDoubao,probeHealth:triProbeHealth,pullRow:triPullRow,
+  gradeDoubao:triGradeDoubao,probeHealth:triProbeHealth,pullRow:triPullRow,call:triCall,entryLabel:triEntryLabel,
   _pbkdf2Pure:function(password,saltB64,iterations){
     return triPbkdf2Pure(password,triUnB64(saltB64),iterations||100000)
       .then(function(bits){return triB64(bits);});
@@ -10454,8 +10609,8 @@ function renderTriServers(){
   var st=triState(),q=triQueue();
   var rows=[
     {ms:$("srvA"),fast:$("srvAFast"),desc:$("srvADesc"),r:triProbeCache.a,okAt:st.aOkAt||(typeof syncMeta!=="undefined"&&syncMeta?syncMeta.lastSyncAt:0),base:"账号与进度同步"},
-    {ms:$("srvB"),fast:$("srvBFast"),desc:$("srvBDesc"),r:triProbeCache.b,okAt:st.bOkAt,base:"备用同步"},
-    {ms:$("srvC"),fast:$("srvCFast"),desc:$("srvCDesc"),r:triProbeCache.c||(SYNC_C_BASE?null:{state:"pending-deploy"}),okAt:st.cOkAt,base:"备用同步 · 经官网转发，数据独立"}
+    {ms:$("srvB"),fast:$("srvBFast"),desc:$("srvBDesc"),r:triProbeCache.b,okAt:st.bOkAt,base:"备用同步 · 多入口自动切换（当前"+triEntryLabel(SYNC_B_BASES,["官网","备用入口","直连"])+"）"},
+    {ms:$("srvC"),fast:$("srvCFast"),desc:$("srvCDesc"),r:triProbeCache.c||null,okAt:st.cOkAt,base:"备用同步 · 多入口自动切换（当前"+triEntryLabel(SYNC_C_BASES)+"），数据独立"}
   ];
   var best=-1,bestMs=Infinity;
   rows.forEach(function(x,i){if(x.r&&x.r.state==="online"&&typeof x.r.ms==="number"&&x.r.ms<bestMs){bestMs=x.r.ms;best=i;}});
@@ -10478,8 +10633,32 @@ function probeTriServers(){
   renderTriServers();
   return Promise.all([
     probeServer(SB,"/auth/v1/health",8000,0),
-    probeServer(SYNC_B_BASE,"/health",8000,0),
-    probeServer(SYNC_C_BASE,"/health",20000,2).then(function(r){if(r.state==="online")return r;return probeServer(FEAT_C_BASE,"/health",20000,1).then(function(f){if(f.state==="online")return{state:"online",ms:f.ms,via:"features-c",syncState:r.state};f.syncState=r.state;return f;});})
+    Promise.all([probeServer(SYNC_B_BASE,"/health",8000,1),probeServer(SYNC_B_PROXY,"/health",8000,1),probeServer(SYNC_B_DIRECT,"/health",8000,0)]).then(function(rs){
+      var on=rs.filter(function(r){return r.state==="online";});
+      if(on.length){
+        on.sort(function(a,b){return a.ms-b.ms;});
+        var best=on[0];best.via=best===rs[2]?"direct":(best===rs[1]?"proxy":"forward");
+        triEntryRemember(SYNC_B_BASES,rs.indexOf(best));
+        return best;
+      }
+      return probeServer(FEAT_B_BASE,"/health",8000,0).then(function(f){
+        if(f.state==="online")return{state:"online",ms:f.ms,via:"features",syncState:rs[0].state};
+        f.syncState=rs[0].state;return f;
+      });
+    }),
+    Promise.all([probeServer(SYNC_C_BASE,"/health",8000,1),probeServer(SYNC_C_PROXY,"/health",8000,1),probeServer(SYNC_C_DIRECT,"/health",8000,0)]).then(function(rs){
+      var on=rs.filter(function(r){return r.state==="online";});
+      if(on.length){
+        on.sort(function(a,b){return a.ms-b.ms;});
+        var best=on[0];best.via=best===rs[2]?"direct":(best===rs[1]?"proxy":"forward");
+        triEntryRemember(SYNC_C_BASES,rs.indexOf(best));
+        return best;
+      }
+      return probeServer(FEAT_C_BASE,"/health",8000,0).then(function(f){
+        if(f.state==="online")return{state:"online",ms:f.ms,via:"features-c",syncState:rs[0].state};
+        f.syncState=rs[0].state;return f;
+      });
+    })
   ]).then(function(res){
     triProbeCache={a:res[0],b:res[1],c:res[2]};
     renderTriServers();
@@ -10489,6 +10668,7 @@ function probeTriServers(){
 }
 if($("srvProbeBtn"))$("srvProbeBtn").addEventListener("click",function(){probeTriServers();try{triFlushQueue(true).then(function(){renderTriServers();});}catch(e){}});
 try{localStorage.removeItem("dz_zhipu_key");localStorage.removeItem("dz_zhipu_provider");localStorage.removeItem("dz_zhipu_model");}catch(e){}
+if($("aiPickSel")){try{$("aiPickSel").value=dzAiPick();}catch(e){}$("aiPickSel").addEventListener("change",function(){try{localStorage.setItem("dz_ai_pick",this.value);}catch(e){}});}
 if($("aiSpeedToggle"))$("aiSpeedToggle").addEventListener("click",function(){toggleEditor("aiSpeedEditor","aiSpeedToggle");});
 if($("aiSpeedBtn"))$("aiSpeedBtn").addEventListener("click",function(){
   var btn=$("aiSpeedBtn");btn.disabled=true;btn.textContent="测速中…";
@@ -10497,7 +10677,7 @@ if($("aiSpeedBtn"))$("aiSpeedBtn").addEventListener("click",function(){
     var el=$(pair[1]);if(el)el.textContent="测速中…";
     if(!window.__dzOpen||!window.__dzOpen.probeDirect){if(el)el.textContent="连不上";return Promise.resolve(null);}
     return window.__dzOpen.probeDirect(pair[0]).then(function(r){
-      if(el)el.textContent=r.ok?(r.ms+" ms"):(r.reason==="no-config"?"未配密钥":(r.reason==="daily-limit"?"今日限额":(r.status===401?"密钥失效":((r.status===429||r.status>=500)?("繁忙 · "+r.ms+" ms"):(r.ms?("连不上 · "+r.ms+" ms"):"连不上")))));
+      if(el)el.textContent=r.ok?(r.ms+" ms"):(r.reason==="no-config"?"未配密钥":(r.reason==="login-required"?"需登录":(r.reason==="daily-limit"?"今日限额":(r.status===401?"密钥失效":((r.status===429||r.status>=500)?("繁忙 · "+r.ms+" ms"):(r.ms?("连不上 · "+r.ms+" ms"):"连不上"))))));
       return r;
     }).catch(function(){if(el)el.textContent="连不上";return null;});
   });
@@ -12045,20 +12225,51 @@ function saveFeedbackQueue(q){
 }
 function saveFeedbackPending(item){
  var q=feedbackQueue().filter(function(x){return x.client_id!==item.client_id;});
- if(!item.server_done){
+ /* 官网/B/C 已送达但 A 副本没落上也留队列，定时重试只补 A（见 sendFeedback） */
+ if(!item.server_done||!item.a_done){
   var copy={};for(var k in item)if(k.charAt(0)!=="_")copy[k]=item[k];
   q.push(copy);
  }
  saveFeedbackQueue(q);
 }
+/* 反馈 A 台副本（Supabase feedback_replicas，建表 SQL 见
+   three-server/supabase/feedback-replicas.sql）：同 client_id 幂等写入，
+   普通 insert、重复回 409 视为已落行（on_conflict 写法因无 select 权限会 401）。游客无令牌用 anon key（sbHeaders 默认），
+   登录用 A 令牌；A 令牌失效（401/403）退 anon key 再试一次，triOnly 会话
+   的令牌是 B/C 的、直接用 anon。表未建/网络不通返回 false，留队列自动重试，
+   绝不阻塞官网与 B/C 两条主线路。 */
+async function sendFeedbackToA(item,body,s){
+ if(item.a_done)return true;
+ if(!cloud()||!cloud().sbFetch||!cloud().sbHeaders)return false;
+ var row={client_id:item.client_id,category:item.category||"",content:item.content,
+  contact:item.contact||"",username:body.username||""};
+ function post(useUserToken){
+  /* 不能用 on_conflict+ignore-duplicates：feedback_replicas 只给 insert 权限、
+     无 select，PostgREST 的 ON CONFLICT 需要 SELECT 权限会 401（2026-12-25 实测）。
+     普通 insert 重复时回 409，下面已把 409 当已落库，幂等效果相同。 */
+  var headers={"Content-Type":"application/json",
+   Prefer:"return=minimal"};
+  if(useUserToken&&s&&s.username&&s.access_token&&!s.triOnly)
+   headers.Authorization="Bearer "+s.access_token;
+  return cloud().sbFetch("/rest/v1/feedback_replicas",
+   {method:"POST",headers:cloud().sbHeaders(headers),body:JSON.stringify(row),
+    cache:"no-store",idempotent:true},5000);
+ }
+ try{
+  var r=await post(true);
+  if((r.status===401||r.status===403)&&s&&s.access_token&&!s.triOnly)r=await post(false);
+  if(r.ok||r.status===409){item.a_done=1;return true;}
+ }catch(e){}
+ return false;
+}
 async function sendFeedback(item){
- if(item.server_done)return item;
  var s=sess(),info=null;try{info=JSON.parse(localStorage.getItem(IPINFO_KEY)||"null");}catch(e){}
  var body={client_id:item.client_id,visitor_id:visitorId(),
   category:item.category,content:item.content,contact:item.contact||"",
   username:(s&&s.username)||"",display_name:(s&&(s.displayName||s.username))||"",
   platform:(/DanZhaoApp/.test(navigator.userAgent||"")?"app":"web"),
   app_version:(cloud()&&cloud().version)||"",region:(info&&info.region)||""};
+ if(item.server_done){await sendFeedbackToA(item,body,s);return item;}
  var headers={"Content-Type":"application/json"};
  if(s&&s.username&&s.access_token)headers.Authorization="Bearer "+s.access_token;
  var ctrl=null,timer=null;
@@ -12072,10 +12283,15 @@ async function sendFeedback(item){
    try{data=await r.json();}catch(e){}
    if(!r.ok||(data&&data.error)){oldErr=new Error((data&&data.error)||("feedback-"+r.status));oldErr.status=r.status;}
   }catch(e){oldErr=e;}
-  /* 反馈 B/C 双写（同 client_id 去重）；旧线路失败但 B/C 任一确认也算送达 */
+  /* 反馈 B/C 双写 + A 副本并行（同 client_id 去重）；官网/B/C/A 任一确认算送达，
+     没落上的那台靠各自队列补：B/C 进 tri 队列，A 留本反馈队列只补 A。
+     A 最多等 6 秒，超时先按未落上处理（后台请求继续，落上了下次重试幂等确认）。 */
+  var aP=sendFeedbackToA(item,body,s);
   var fw=await triFeat("/feedback",Object.assign({eventId:item.client_id},body),
    {username:(s&&s.username)||""});
-  if(oldErr&&!fw.ok)throw oldErr;
+  var aOk=await Promise.race([aP,
+   new Promise(function(res){setTimeout(function(){res(false);},6000);})]);
+  if(oldErr&&!fw.ok&&!aOk)throw oldErr;
   item.server_done=1;item.backend_done=1;
   return item;
  }finally{if(timer)clearTimeout(timer);}
@@ -12096,7 +12312,6 @@ async function retryPendingFeedback(){
 function bindFeedback(){
  var btn=document.getElementById("feedbackSubmit");if(!btn||btn.dataset.bound)return;btn.dataset.bound="1";
  btn.addEventListener("click",async function(){
-  if(!ownerAccount()){fbToast("先登录再反馈问题");return;}
   var typeEl=document.getElementById("feedbackType"),contentEl=document.getElementById("feedbackContent"),contactEl=document.getElementById("feedbackContact");
   var content=String(contentEl&&contentEl.value||"").trim();
   if(content.length<2){fbToast("请先写一下问题");if(contentEl)contentEl.focus();return;}
@@ -13912,6 +14127,7 @@ function record(g,ans,score){
     st.seen=(st.seen||0)+1;
     if(score>=9){st.right=(st.right||0)+1;st.streak=(st.streak||0)+1;if(st.streak>=2)st.inWrong=false;}
     else{st.wrong=(st.wrong||0)+1;st.streak=0;st.inWrong=true;}
+    if(window.__dzReviewApply)window.__dzReviewApply(st,score>=9,_k);
   });
   if(b.saveAccounts)b.saveAccounts();
 }
@@ -14363,7 +14579,7 @@ function handle(img){var ip=img.getAttribute("data-dzimg");if(!ip||img.__dzDone)
 function scan(){document.querySelectorAll("img[data-dzimg]").forEach(handle);}
 var __scanPend=false,__scanQueue=[];
 function queueImg(img){if(img&&img.getAttribute&&img.getAttribute("data-dzimg")&&__scanQueue.indexOf(img)===-1)__scanQueue.push(img);}
-new MutationObserver(function(muts){
+var __imgObs=new MutationObserver(function(muts){
  for(var i=0;i<muts.length;i++){var ns=muts[i].addedNodes;
   for(var j=0;j<ns.length;j++){var n=ns[j];if(n.nodeType!==1)continue;
    if(n.tagName==="IMG")queueImg(n);
@@ -14372,7 +14588,7 @@ new MutationObserver(function(muts){
  __scanPend=true;
  /* 80ms 防抖合并一批新图，只处理新增图片，不再全文档扫 img */
  setTimeout(function(){__scanPend=false;var q=__scanQueue;__scanQueue=[];q.forEach(handle);},80);
-}).observe(document.body,{childList:true,subtree:true});
+});var __imgObsTargets=["view-quiz","view-exam","view-wrong","view-today"].map(function(id){return document.getElementById(id);}).filter(Boolean);if(__imgObsTargets.length)__imgObsTargets.forEach(function(el){__imgObs.observe(el,{childList:true,subtree:true});});else __imgObs.observe(document.body,{childList:true,subtree:true});
 if(document.readyState!=="loading")scan();else document.addEventListener("DOMContentLoaded",scan);
 })();
 </script>
@@ -14481,7 +14697,7 @@ unlock();
 function mark(){document.querySelectorAll(".opts").forEach(function(o){
   var n=o.querySelectorAll(":scope > .opt").length;
   o.classList.toggle("dz-judge-opts",n===2);});}
-setTimeout(mark,0);
+setTimeout(mark,0);document.addEventListener("click",function(){setTimeout(mark,60);},true);
 })();
 </script>
 <style id="dzTodayTaskHeightFix">
@@ -14834,37 +15050,155 @@ setTimeout(mark,0);
 <style id="dzFeatCss">.dzf-card{margin:12px 0}.dzf-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dzf-row input,.dzf-row select{flex:1;min-width:120px;padding:10px;border-radius:10px;border:1px solid var(--line,#ccc);background:var(--card,#fff);color:inherit}.dzf-item{padding:10px 0;border-bottom:1px solid var(--line,#eee);text-align:left}.dzf-tag{display:inline-block;padding:2px 8px;border-radius:99px;background:var(--chip,#eef);font-size:12px;margin-right:6px}</style>
 <script id="dzFeatV1">
 (function(){if(window.__dzFeat)return;window.__dzFeat=1;
-function $(id){return document.getElementById(id)}function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+function $(id){return document.getElementById(id)}function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function ls(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||'null');localStorage.setItem(k,JSON.stringify(v))}catch(e){return null}}
 function go(v){var b=document.querySelector('#tabbar button[data-view="'+v+'"]');if(b)b.click()}
 function bank(){try{return window.__dzBridge.bank()||[]}catch(e){return[]}}
 function stats(){try{return window.__dzBridge.data().stats||{}}catch(e){return{}}}
 /* 落地页只首访 */
 (function(){var l=$('landing');if(!l)return;if(ls('dz_seen_landing'))l.classList.add('hidden');l.addEventListener('click',function(){ls('dz_seen_landing',1)},true)})();
-/* 搜题组题+掌握筛选 */
-(function(){var s=$('quizSetup');if(!s||$('dzSearch'))return;var c=document.createElement('div');c.id='dzSearch';c.innerHTML='<h3>搜题组题</h3><div class="dzf-row"><input id="dzSearchInput" placeholder="输入关键词，如 二分查找"><select id="dzMastery"><option value="all">全部掌握度</option><option value="new">未做过</option><option value="wrong">做错过</option><option value="mastered">已掌握</option></select><button class="btn" id="dzSearchBtn">搜索</button></div><div id="dzSearchOut"></div>';
-s.appendChild(c);var busy=false;
-$('dzSearchBtn').onclick=function(){if(busy)return;busy=true;try{var kw=$('dzSearchInput').value.trim(),m=$('dzMastery').value,Q=bank(),st=stats(),out=[];
-for(var i=0;i<Q.length&&out.length<30;i++){var q=Q[i],txt=[q[1],q[2],(q[3]||[]).join(' '),q[5]].join(' ');if(kw&&txt.indexOf(kw)<0)continue;var s2=st[q[0]+'_'+i]||{};
-if(m==='new'&&s2.seen)continue;if(m==='wrong'&&!s2.wrong)continue;if(m==='mastered'&&!(s2.right&&!s2.inWrong))continue;out.push({i:i,q:q})}
-$('dzSearchOut').innerHTML=out.length?out.map(function(o){return '<div class="dzf-item"><span class="dzf-tag">'+esc(o.q[1]||o.q[0])+'</span>'+esc(String(o.q[2]).slice(0,120))+'</div>'}).join('')+'<p class="muted">共找到 '+out.length+' 道（最多显示30道），点开始刷题按当前筛选练习。</p>':'<p class="muted">没找到，换个关键词试试。题库未同步时先同步云端题库。</p>';
-}catch(e){$('dzSearchOut').innerHTML='<p class="muted">搜索失败，请先同步题库。</p>'}busy=false}})();
-/* 错因标签+复习排程+错题筛选 */
-(function(){var v=$('view-wrong');if(!v||$('dzWrongTools'))return;var c=document.createElement('div');c.className='card dzf-card';c.id='dzWrongTools';
-c.innerHTML='<h3>错题复习</h3><div class="dzf-row"><select id="dzWrongFilter"><option value="all">全部错题</option><option value="due">今日到期复习</option><option value="concept">概念不清</option><option value="careless">粗心</option><option value="method">方法不会</option></select><button class="btn" id="dzWrongShow">查看</button></div><div id="dzWrongOut"></div><p class="muted">复习节奏：错后1天、3天、7天各复习一次。</p>';
+/* ===== 搜题组卷/到期复习共用:把指定题目下标集交给核心刷题流程 =====
+   复用章节练习的 __dzChapterSet 过滤机制,统计/错题入本/排程全走原流程;
+   组卷前临时对齐科目/题型/难度/方式/题数,组完恢复用户原选择。 */
+function toast2(msg){var t=$('toast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(toast2._t);toast2._t=setTimeout(function(){t.classList.remove('show')},2600)}
+function isObjQ(q){return q&&!(q[6]&&q[6]!=='judge')}
+function startGroup(indices,label){
+var Q=bank();
+indices=(indices||[]).filter(function(i){return i>=0&&i<Q.length&&isObjQ(Q[i])}).slice(0,50);
+if(!indices.length){toast2('没有可组卷的题，题库可能还没同步好');return false}
+function chipOn(sel){var b=document.querySelector(sel+' .chip.on');return b?b.getAttribute(sel==='#modeChips'?'data-mode':'data-num'):null}
+function clickChip(sel){var b=document.querySelector(sel);if(b&&!b.classList.contains('on'))b.click()}
+var prev={subjs:(window.__dzSelSubjs||['all']).slice(),type:window.__dzSelType||'all',diff:window.__dzDiff||'',img:!!window.__dzImgOnly,mode:chipOn('#modeChips'),num:chipOn('#numChips')};
+var set={};indices.forEach(function(i){set[i]=true});
+window.__dzChapterSet=set;window.__dzChapterOnce=true;
+if(window.__dzSetImgOnly)window.__dzSetImgOnly(false);else window.__dzImgOnly=false;
+clickChip('#typeChips .chip[data-type="all"]');
+clickChip('#diffChips .chip[data-diff=""]');
+if(window.__dzSetSubjs)window.__dzSetSubjs(['all']);
+clickChip('#modeChips .chip[data-mode="seq"]');
+clickChip('#numChips .chip[data-num="50"]');
+go('quiz');
+var startBtn=$('startQuiz');if(startBtn)startBtn.click();
+var qp=$('quizPlay'),ok=!!(qp&&!qp.classList.contains('hidden'));
+/* 题目列表已同步组好,恢复刷题页原选择,不影响本组 */
+if(window.__dzSetSubjs)window.__dzSetSubjs(prev.subjs);
+if(prev.img&&window.__dzSetImgOnly)window.__dzSetImgOnly(true);
+clickChip('#typeChips .chip[data-type="'+prev.type+'"]');
+clickChip('#diffChips .chip[data-diff="'+prev.diff+'"]');
+if(prev.mode)clickChip('#modeChips .chip[data-mode="'+prev.mode+'"]');
+if(prev.num)clickChip('#numChips .chip[data-num="'+prev.num+'"]');
+if(!ok){window.__dzChapterSet=null;toast2('组卷没成功，题库可能还没同步好');return false}
+toast2((label||'已组卷')+'：共 '+indices.length+' 题，答错自动进错题本');
+return true}
+/* 到期复习清单:nextReview已到且stage<3;旧错题没排程的首次全到期 */
+function dueList(){var st=stats(),Q=bank(),meta=ls('dz_wrong_meta')||{},now=Date.now(),out=[];
+Object.keys(st).forEach(function(k){var r=st[k]||{},m=meta[k]||{};
+var stage=(r.stage!=null?r.stage:(m.stage||0)),next=r.nextReview||m.nextReview||m.due||0;
+if(!((next&&next<=now&&stage<3)||(!next&&r.inWrong)))return;
+var mm=/^(it|tech|music|art|labour)_(\d+)$/.exec(k);if(!mm)return;
+var idx=+mm[2],q=Q[idx];if(!q||q[0]!==mm[1]||!isObjQ(q))return;
+out.push({k:k,idx:idx,next:next||0,stage:stage})});
+out.sort(function(a,b){return a.next-b.next});return out}
+/* 搜题真组题+掌握筛选:结果可点选,一键/选中组卷进正常刷题流程 */
+(function(){var s=$('quizSetup');if(!s||$('dzSearch'))return;var c=document.createElement('div');c.id='dzSearch';
+c.innerHTML='<h3>搜题组题</h3><div class="dzf-row"><input id="dzSearchInput" placeholder="输入关键词，如 二分查找"><select id="dzMastery"><option value="all">全部掌握度</option><option value="new">未做过</option><option value="wrong">做错过</option><option value="mastered">已掌握</option></select><button class="btn" id="dzSearchBtn">搜索</button></div><div id="dzSearchOut"></div>';
+s.appendChild(c);var busy=false,lastOut=[];
+function selIdx(){var out=[];Array.prototype.forEach.call($('dzSearchOut').querySelectorAll('.dzSearchPick:checked'),function(b){out.push(+b.value)});return out}
+function paintSel(){var n=selIdx().length,b=$('dzSearchGoSel');if(b){b.textContent='用选中 '+n+' 题组卷开始';b.disabled=!n}}
+function doSearch(){if(busy)return;busy=true;try{
+var kw=$('dzSearchInput').value.trim(),m=$('dzMastery').value,Q=bank(),st=stats(),out=[];
+for(var i=0;i<Q.length&&out.length<30;i++){var q=Q[i];if(!isObjQ(q))continue;
+var txt=[q[1],q[2],(q[3]||[]).join(' '),q[5]].join(' ');if(kw&&txt.indexOf(kw)<0)continue;
+var s2=st[q[0]+'_'+i]||{};
+if(m==='new'&&s2.seen)continue;if(m==='wrong'&&!s2.wrong)continue;if(m==='mastered'&&!(s2.right&&!s2.inWrong))continue;
+out.push({i:i,q:q})}
+lastOut=out;
+$('dzSearchOut').innerHTML=out.length?
+'<div class="dzf-row" style="margin:10px 0"><button class="btn" id="dzSearchGoAll">一键组卷（全部 '+out.length+' 题）</button><button class="btn ghost" id="dzSearchGoSel">用选中题组卷开始</button><button class="btn ghost small" id="dzSearchAll">全选</button><button class="btn ghost small" id="dzSearchNone">全不选</button></div>'
++out.map(function(o){return '<label class="dzf-item" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" class="dzSearchPick" value="'+o.i+'" checked style="margin-top:3px;flex:none"><span><span class="dzf-tag">'+esc(o.q[1]||o.q[0])+'</span>'+esc(String(o.q[2]).slice(0,120))+'</span></label>'}).join('')
++'<p class="muted">共找到 '+out.length+' 道（最多30道），点选后组卷直接刷，答对答错都正常计统计、错题入本。综合大题不在搜题组题里，去选题型里单练。</p>'
+:'<p class="muted">没找到，换个关键词试试。题库未同步时先同步云端题库。</p>';
+if(out.length){
+$('dzSearchGoAll').onclick=function(){startGroup(lastOut.map(function(o){return o.i}),'搜题组卷')};
+$('dzSearchGoSel').onclick=function(){startGroup(selIdx(),'搜题组卷')};
+$('dzSearchAll').onclick=function(){Array.prototype.forEach.call($('dzSearchOut').querySelectorAll('.dzSearchPick'),function(b){b.checked=true});paintSel()};
+$('dzSearchNone').onclick=function(){Array.prototype.forEach.call($('dzSearchOut').querySelectorAll('.dzSearchPick'),function(b){b.checked=false});paintSel()};
+paintSel()}
+}catch(e){$('dzSearchOut').innerHTML='<p class="muted">搜索失败，请先同步题库。</p>'}busy=false}
+$('dzSearchBtn').onclick=doSearch;
+$('dzSearchInput').addEventListener('keydown',function(e){if(e.key==='Enter')doSearch()});
+$('dzSearchOut').addEventListener('change',function(e){if(e.target&&e.target.classList.contains('dzSearchPick'))paintSel()});
+})();
+/* 错因标签+1/3/7天复习排程+错题筛选+首页到期提醒 */
+(function(){var v=$('view-wrong');if(v&&!$('dzWrongTools')){var c=document.createElement('div');c.className='card dzf-card';c.id='dzWrongTools';
+c.innerHTML='<h3>错题复习</h3><div class="dzf-row"><select id="dzWrongFilter"><option value="all">全部错题</option><option value="due">今日到期复习</option><option value="concept">概念不清</option><option value="careless">粗心</option><option value="method">方法不会</option></select><button class="btn" id="dzWrongShow">查看</button><button class="btn ghost" id="dzWrongGoDue">开始到期复习</button></div><div id="dzWrongOut"></div><p class="muted">复习节奏：答错后1天、答对后3天、再答对后7天各复习一次，答错重新从1天算。</p>';
 v.insertBefore(c,v.children[1]||null);
-$('dzWrongShow').onclick=function(){var meta=ls('dz_wrong_meta')||{},st=stats(),Q=bank(),f=$('dzWrongFilter').value,now=Date.now(),rows=[];
-Object.keys(st).forEach(function(k){if(!st[k].inWrong)return;var idx=+k.split('_').pop(),mm=meta[k]||{};var due=mm.due||0;
-if(f==='due'&&due>now)return;if(['concept','careless','method'].indexOf(f)>=0&&mm.reason!==f)return;
-rows.push({k:k,idx:idx,reason:mm.reason||'未标错因',due:due})});
-rows.sort(function(a,b){return a.due-b.due});
-$('dzWrongOut').innerHTML=rows.length?rows.slice(0,30).map(function(r){var q=Q[r.idx];return '<div class="dzf-item"><span class="dzf-tag">'+esc(r.reason)+'</span>'+esc(q?String(q[2]).slice(0,100):r.k)+' <button class="btn ghost small" data-reason="'+r.k+'">标错因</button></div>'}).join(''):'<p class="muted">没有符合条件的错题。</p>';
-Array.prototype.forEach.call($('dzWrongOut').querySelectorAll('[data-reason]'),function(b){b.onclick=function(){var meta2=ls('dz_wrong_meta')||{},cur=meta2[b.dataset.reason]||{};var order=['concept','careless','method'],names={concept:'概念不清',careless:'粗心',method:'方法不会'};var nxt=order[(order.indexOf(cur.reason)+1)%3];cur.reason=nxt;cur.stage=cur.stage||0;cur.due=Date.now()+[1,3,7][Math.min(cur.stage,2)]*864e5;meta2[b.dataset.reason]=cur;ls('dz_wrong_meta',meta2);b.textContent=names[nxt]}})};})();
-/* 试卷中断保存恢复 */
-(function(){var v=$('view-exam');if(!v)return;var saved=ls('dz_exam_draft');
-if(saved&&saved.at&&!$('dzExamResume')){var c=document.createElement('div');c.className='card dzf-card';c.id='dzExamResume';c.innerHTML='<h3>有未完成的试卷</h3><p class="muted">保存于 '+new Date(saved.at).toLocaleString()+'，已答 '+(saved.answered||0)+' 题。</p><div class="dzf-row"><button class="btn" id="dzExamGo">继续作答</button><button class="btn ghost" id="dzExamDrop">放弃草稿</button></div>';v.insertBefore(c,v.firstChild);
-$('dzExamGo').onclick=function(){go('exam');c.remove()};$('dzExamDrop').onclick=function(){ls('dz_exam_draft',null);c.remove()}}
-document.addEventListener('click',function(e){var p=$('examPlay');if(p&&!p.classList.contains('hidden')){var ans=document.querySelectorAll('#examPlay .opt.on,#examPlay .opt.sel').length;ls('dz_exam_draft',{at:Date.now(),answered:ans})}},true)})();
+function fmtDay(ts){if(!ts)return'已到期';var d=new Date(ts);return (d.getMonth()+1)+'月'+d.getDate()+'日'}
+function paintDueBtn(){var n=dueList().length,b=$('dzWrongGoDue');if(b)b.textContent=n?'开始到期复习（'+n+'题）':'开始到期复习'}
+$('dzWrongGoDue').onclick=function(){var due=dueList();if(!due.length){toast2('今天没有到期复习的错题');return}startGroup(due.map(function(r){return r.idx}),'到期复习')};
+$('dzWrongShow').onclick=function(){var meta=ls('dz_wrong_meta')||{},st=stats(),Q=bank(),f=$('dzWrongFilter').value,rows=[];
+if(f==='due'){rows=dueList().map(function(r){return{k:r.k,idx:r.idx,reason:(meta[r.k]||{}).reason||'未标错因',due:r.next,stage:r.stage}})}
+else{Object.keys(st).forEach(function(k){if(!st[k].inWrong)return;var idx=+k.split('_').pop(),mm=meta[k]||{};
+if(['concept','careless','method'].indexOf(f)>=0&&mm.reason!==f)return;
+rows.push({k:k,idx:idx,reason:mm.reason||'未标错因',due:st[k].nextReview||mm.nextReview||mm.due||0,stage:(st[k].stage!=null?st[k].stage:(mm.stage||0))})});
+rows.sort(function(a,b){return (a.due||0)-(b.due||0)})}
+var names={concept:'概念不清',careless:'粗心',method:'方法不会'};
+$('dzWrongOut').innerHTML=rows.length?rows.slice(0,30).map(function(r){var q=Q[r.idx];
+var when=r.due&&r.due>Date.now()?'下次复习 '+fmtDay(r.due):'已到期';
+return '<div class="dzf-item"><span class="dzf-tag">'+esc(names[r.reason]||r.reason)+'</span><span class="dzf-tag">'+when+' · 第'+(Math.min(r.stage,2)+1)+'轮</span>'+esc(q?String(q[2]).slice(0,100):r.k)+' <button class="btn ghost small" data-reason="'+esc(r.k)+'">标错因</button></div>'}).join('')
++(rows.length>30?'<p class="muted">只显示前30道，点「开始到期复习」按到期顺序刷。</p>':'')
+:'<p class="muted">没有符合条件的错题。</p>';
+Array.prototype.forEach.call($('dzWrongOut').querySelectorAll('[data-reason]'),function(b){b.onclick=function(){
+var meta2=ls('dz_wrong_meta')||{},cur=meta2[b.dataset.reason]||{};
+var order=['concept','careless','method'];
+var nxt=order[(order.indexOf(cur.reason)+1)%3];cur.reason=nxt;
+/* 标错因不重置排程;还没有排程的旧错题补上stage/nextReview并同步进stats */
+if(!cur.nextReview&&!cur.due){cur.stage=cur.stage||0;cur.nextReview=Date.now()+864e5;cur.due=cur.nextReview;
+try{var d=window.__dzBridge.data(),st2=d&&d.stats&&d.stats[b.dataset.reason];
+if(st2&&!st2.nextReview){st2.stage=cur.stage;st2.nextReview=cur.nextReview;if(window.__dzBridge.saveAccounts)window.__dzBridge.saveAccounts()}}catch(e){}}
+meta2[b.dataset.reason]=cur;ls('dz_wrong_meta',meta2);b.textContent=names[nxt]}});paintDueBtn()};
+paintDueBtn()}
+/* 首页到期提醒:有到期错题才显示,点按钮直接组卷复习 */
+function paintHomeDue(){var host=$('view-today');if(!host)return;var old=$('dzHomeDue');if(old)old.remove();
+var due=[];try{due=dueList()}catch(e){}
+if(!due.length)return;
+var card=document.createElement('div');card.className='card';card.id='dzHomeDue';
+card.innerHTML='<div class="dzf-row"><b style="flex:1">今日到期复习 '+due.length+' 题</b><button class="btn" id="dzHomeDueGo">开始复习</button></div><p class="muted" style="margin:6px 0 0">错题按1天、3天、7天节奏到期，答对推进下一轮，答错重新计时。</p>';
+var anchor=$('todayTaskCard');if(anchor&&anchor.parentNode===host)host.insertBefore(card,anchor);else host.appendChild(card);
+$('dzHomeDueGo').onclick=function(){startGroup(dueList().map(function(r){return r.idx}),'到期复习')}};
+paintHomeDue();setTimeout(paintHomeDue,1500);setTimeout(paintHomeDue,4000);
+document.addEventListener('click',function(e){var t=e.target&&e.target.closest?e.target.closest('#tabbar button[data-view="today"]'):null;
+if(t)setTimeout(paintHomeDue,60)});
+})();
+/* 试卷中断保存恢复:草稿由核心存items+answers,这里只管横幅与补存大题输入 */
+(function(){var v=$('view-exam');if(!v)return;
+function paintBanner(){var old=$('dzExamResume');if(old)old.remove();
+var saved=ls('dz_exam_draft');
+if(!saved||!saved.at||!saved.items||!saved.items.length)return;
+var curUser='';try{curUser=window.__dzBridge.current()||''}catch(e){}
+if(saved.user&&curUser&&saved.user!==curUser)return;
+var play=$('examPlay');if(play&&!play.classList.contains('hidden'))return;
+var c=document.createElement('div');c.className='card dzf-card';c.id='dzExamResume';
+c.innerHTML='<h3>有未完成的试卷</h3><p class="muted">保存于 '+new Date(saved.at).toLocaleString()+'，已答完 '+(saved.answered||0)+' 题'
++(saved.partial?'、部分答 '+saved.partial+' 题':'')+'，停在第 '+((saved.pos||0)+1)+' 题。继续作答会恢复原卷和已选答案。</p>'
++'<div class="dzf-row"><button class="btn" id="dzExamGo">继续作答</button><button class="btn ghost" id="dzExamDrop">放弃草稿</button></div>';
+v.insertBefore(c,v.firstChild);
+$('dzExamGo').onclick=function(){
+if(window.__dzExamResumeDraft&&window.__dzExamResumeDraft()){c.remove()}
+else toast2('题库还没同步好，先同步云端题库再继续这张卷')};
+$('dzExamDrop').onclick=function(){try{localStorage.removeItem('dz_exam_draft')}catch(e){}c.remove()}}
+paintBanner();setTimeout(paintBanner,1500);
+document.addEventListener('click',function(e){var t=e.target&&e.target.closest?e.target:null;if(!t)return;
+if(t.closest('#tabbar button[data-view="exam"]'))setTimeout(paintBanner,60);
+if(t.closest('#startExam,#rAgain,#examModalOk,#examModalQuit'))setTimeout(paintBanner,120)});
+/* 综合大题打字不触发核心渲染,输入后补存草稿;离开页面前也存一次 */
+var saveT=0;
+document.addEventListener('input',function(e){var p=$('examPlay');
+if(!p||p.classList.contains('hidden'))return;
+if(!e.target||!p.contains(e.target))return;
+clearTimeout(saveT);saveT=setTimeout(function(){if(window.__dzExamSaveDraft)window.__dzExamSaveDraft()},600)});
+window.addEventListener('beforeunload',function(){if(window.__dzExamSaveDraft)window.__dzExamSaveDraft()});
+})();
 /* 导出导入合并+隐私说明+账号脱敏统计隐藏 */
 (function(){var v=$('settingsCard');if(!v||$('dzDataTools'))return;var c=document.createElement('div');c.id='dzDataTools';
 c.innerHTML='<button type="button" class="menurow" id="dzDataToggle" aria-expanded="false"><span class="qic blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6z"/><path d="M9.2 12l2 2 3.6-3.8"/></svg></span><span class="qtx"><b>数据与隐私</b><small>导出备份 / 导入合并 / 隐私说明</small></span><span class="chev">›</span></button><div id="dzDataEditor" class="subeditor hidden"><div class="dzf-row"><button class="btn ghost" id="dzExport">导出备份</button><label class="btn ghost">导入合并<input type="file" id="dzImport" accept=".json" hidden></label><button class="btn ghost" id="dzPrivacy">隐私说明</button></div><div id="dzPrivacyOut"></div></div>';
@@ -14872,11 +15206,11 @@ var about=$('aboutWrap');if(about&&about.parentNode===v)v.insertBefore(c,about);
 $('dzDataToggle').onclick=function(){var ed=$('dzDataEditor'),open=ed.classList.toggle('hidden')===false;$('dzDataToggle').setAttribute('aria-expanded',open?'true':'false')};
 /* 导出/导入都不碰登录态：session/token/auth 相关键一律排除，
    值里嵌套的令牌字段也剔除，备份文件泄露不等于账号泄露。 */
-function dzSensitiveKey(k){return k==='danzhao_cloud_v1'||k==='danzhao_cloud_backup_v1'||/token|session|auth/i.test(String(k));}
+function dzSensitiveKey(k){return k==='danzhao_cloud_v1'||k==='danzhao_cloud_backup_v1'||k==='danzhao_accounts_v1'||/token|session|auth|password|passwd|secret|credential|api[_-]?key/i.test(String(k));}
 function dzScrub(v){
  if(Array.isArray(v))return v.map(dzScrub);
  if(v&&typeof v==='object'){var o={};Object.keys(v).forEach(function(k){
-  if(/^(access_token|refresh_token|triOwnToken|token|session|auth.*)$/i.test(k))return;
+  if(/^(access_token|refresh_token|triOwnToken|token|session|auth.*|password|passwd|salt|hash|secret|credential|api[_-]?key)$/i.test(k))return;
   o[k]=dzScrub(v[k]);});return o;}
  return v;}
 function dzTsOf(o){if(!o||typeof o!=='object')return 0;
@@ -14917,12 +15251,12 @@ $('dzExport').onclick=function(){var data={};for(var i=0;i<localStorage.length;i
  if(dzSensitiveKey(k))continue;
  if(k.indexOf('danzhao')===0||k.indexOf('dz_')===0){
   var raw=localStorage.getItem(k);
-  try{data[k]=JSON.stringify(dzScrub(JSON.parse(raw)));}catch(e){data[k]=raw;}}}
+  try{data[k]=JSON.stringify(dzScrub(JSON.parse(raw)));}catch(e){if(!/token|session|auth|password|secret/i.test(String(raw)))data[k]=raw;}}}
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='danzhao-backup.json';a.click()};
 $('dzImport').onchange=function(e){var f=e.target.files[0];if(!f)return;var r=new FileReader();r.onload=function(){try{var d=JSON.parse(r.result);
  Object.keys(d).forEach(function(k){if(dzSensitiveKey(k))return;
   if(k.indexOf('danzhao')!==0&&k.indexOf('dz_')!==0)return;
-  localStorage.setItem(k,dzMergeRaw(localStorage.getItem(k),d[k]));});
+  var _v=d[k];try{_v=JSON.stringify(dzScrub(JSON.parse(_v)));}catch(e){if(/token|session|auth|password|secret/i.test(String(_v)))return;}localStorage.setItem(k,dzMergeRaw(localStorage.getItem(k),_v));});
  alert('导入合并完成：同名记录已取并集、较新/较多者保留，登录状态不导入，刷新后生效。')}catch(err){alert('文件不对，导入失败。')}};r.readAsText(f)};
 $('dzPrivacy').onclick=function(){$('dzPrivacyOut').innerHTML='<p class="muted">刷题记录保存在本机，登录后同步到云端用于多设备恢复。题库联网同步后缓存本机可离线刷。账号信息不在分享链接中展示。统计入口仅管理员账号可见。</p>'};
 /* 账号脱敏已在每次渲染处统一处理（__dzMaskAccount），这里只补标题；
