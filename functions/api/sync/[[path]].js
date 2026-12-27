@@ -167,13 +167,20 @@ async function verifyOwnToken(ctx, token) {
   const body = parts[0] + "." + parts[1];
   let payload;
   try { payload = JSON.parse(dec.decode(b64urlDecode(parts[1]))); } catch (e) { return null; }
-  if (!payload || !payload.sub || !payload.exp || payload.exp < Date.now()) return null;
+  const now = Date.now();
+  if (!payload || normUsername(payload.sub) !== payload.sub ||
+      !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) ||
+      payload.iat > now + 60 * 1000 || payload.iat < now - TOKEN_TTL_MS - 60 * 1000 ||
+      payload.exp <= now || payload.exp <= payload.iat || payload.exp - payload.iat > TOKEN_TTL_MS ||
+      !Number.isInteger(payload.ver) || payload.ver < 1 ||
+      !Number.isInteger(payload.epoch) || payload.epoch < 0 ||
+      (payload.srv !== "B" && payload.srv !== "C")) return null;
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
   if (!timingSafeEqual(b64urlEncode(new Uint8Array(sig)), parts[2])) return null;
   const account = await ctx.store.getAccount(payload.sub);
   if (!account) return null; // 本台还没复制到该账号：客户端应先登录/补写本台
-  if (epochOf(account) !== (payload.epoch || 0)) return null; // 已改密，旧令牌作废
+  if (epochOf(account) !== payload.epoch) return null; // 已改密，旧令牌作废
   return { username: account.username, via: "own", version: account.version };
 }
 // 向 A（Supabase）校验现有登录令牌，影子阶段兼容路径保留。
@@ -198,22 +205,29 @@ async function authenticate(ctx, request) {
   return verifyAToken(ctx, auth);
 }
 
-// ---------- 登录失败限速（单 isolate 内存，尽力而为；多 isolate 下不精确，见 PROTOCOL.md）----------
+// ---------- 登录失败限速（持久库原子计数；测试注入层才回退内存计数）----------
+// 部署顺序：必须先在 B/C 各自数据库执行 migration 建 auth_failures 表，再部署本函数，
+// 否则登录/改密会因缺表报错。B/C 计数互相独立，不共享。
 const failMap = new Map();
-function rateLimited(username) {
+async function rateLimited(ctx, username) {
+  if (ctx.store.rateLimited) return ctx.store.rateLimited(username);
   const rec = failMap.get(username);
   if (!rec) return 0;
   if (Date.now() - rec.first > 10 * 60 * 1000) { failMap.delete(username); return 0; }
   return rec.count >= 10 ? Math.ceil((rec.first + 10 * 60 * 1000 - Date.now()) / 1000) : 0;
 }
-function noteFail(username) {
+async function noteFail(ctx, username) {
+  if (ctx.store.noteAuthFailure) return ctx.store.noteAuthFailure(username);
   const now = Date.now();
   const rec = failMap.get(username);
   if (!rec || now - rec.first > 10 * 60 * 1000) failMap.set(username, { count: 1, first: now });
   else rec.count++;
   if (failMap.size > 5000) failMap.clear();
 }
-function noteOk(username) { failMap.delete(username); }
+async function noteOk(ctx, username) {
+  if (ctx.store.clearAuthFailures) return ctx.store.clearAuthFailures(username);
+  failMap.delete(username);
+}
 
 async function readJson(request, maxBytes) {
   const text = await request.text();
@@ -296,19 +310,19 @@ async function handleLogin(ctx, request) {
   const body = r.body || {};
   const username = normUsername(body.username);
   if (!username || !validPassword(body.password)) return json({ ok: false, error: "invalid-credentials" }, 401);
-  const wait = rateLimited(username);
+  const wait = await rateLimited(ctx, username);
   if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
   const account = await ctx.store.getAccount(username);
   if (!account) {
     await pbkdf2Hash(body.password, b64encode(new Uint8Array(16)), PBKDF2_ITERATIONS); // 抹平时序
-    noteFail(username);
+    await noteFail(ctx, username);
     return json({ ok: false, error: "invalid-credentials" }, 401);
   }
   if (!(await verifyPassword(body.password, account))) {
-    noteFail(username);
+    await noteFail(ctx, username);
     return json({ ok: false, error: "invalid-credentials" }, 401);
   }
-  noteOk(username);
+  await noteOk(ctx, username);
   const t = await issueToken(ctx, account);
   return json(Object.assign({ ok: true }, publicAccount(ctx, account), t));
 }
@@ -335,10 +349,10 @@ async function handleChangePassword(ctx, request) {
   const body = r.body || {};
   const username = normUsername(body.username);
   if (!username) return json({ ok: false, error: "bad-username" }, 400);
-  const wait = rateLimited(username);
+  const wait = await rateLimited(ctx, username);
   if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
   const cur = await ctx.store.getAccount(username);
-  if (!cur) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  if (!cur) { await noteFail(ctx, username); return json({ ok: false, error: "invalid-credentials" }, 401); }
   const cred = await credentialFrom(body, "newPassword", "newSalt", "newHash");
   if (!cred) return json({ ok: false, error: "bad-credential" }, 400);
   const version = validVersion(body.version, cur.version + 1);
@@ -357,7 +371,7 @@ async function handleChangePassword(ctx, request) {
       "change-password:" + username + ":" + body.eventId + ":" + version + ":" + cred.hash);
     oldOk = timingSafeEqual(expect, body.proof);
   }
-  if (!oldOk) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  if (!oldOk) { await noteFail(ctx, username); return json({ ok: false, error: "invalid-credentials" }, 401); }
   if (version <= cur.version)
     return json({ ok: false, error: "version-conflict", version: cur.version, updated_at: cur.updated_at }, 409);
   const profile = body.profile !== undefined ? cleanProfile(body.profile) : Object.assign({}, cur.profile);
@@ -370,7 +384,7 @@ async function handleChangePassword(ctx, request) {
     return json({ ok: false, error: "version-conflict",
                   version: now ? now.version : cur.version, updated_at: now ? now.updated_at : cur.updated_at }, 409);
   }
-  noteOk(username);
+  await noteOk(ctx, username);
   const t = await issueToken(ctx, rec);
   return json(Object.assign({ ok: true }, publicAccount(ctx, rec), t,
     { ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }));
@@ -697,6 +711,25 @@ function d1Store(db) {
       return (res.results || []).map(function (row) {
         return { eventId: row.id, hash: row.hash, ts: Number(row.ts || 0), created_at: Number(row.created_at) };
       });
+    },
+    rateLimited: async function (username) {
+      const now = Date.now(), windowMs = 10 * 60 * 1000;
+      const row = await db.prepare("SELECT first_at, count FROM auth_failures WHERE username = ?1").bind(username).first();
+      if (!row) return 0;
+      const first = Number(row.first_at), count = Number(row.count);
+      if (now - first >= windowMs) {
+        await db.prepare("DELETE FROM auth_failures WHERE username = ?1 AND first_at = ?2").bind(username, first).run();
+        return 0;
+      }
+      return count >= 10 ? Math.max(1, Math.ceil((first + windowMs - now) / 1000)) : 0;
+    },
+    noteAuthFailure: async function (username) {
+      const now = Date.now(), windowMs = 10 * 60 * 1000;
+      await db.prepare("INSERT INTO auth_failures (username, first_at, count) VALUES (?1, ?2, 1) ON CONFLICT(username) DO UPDATE SET first_at = CASE WHEN ?2 - auth_failures.first_at >= ?3 THEN ?2 ELSE auth_failures.first_at END, count = CASE WHEN ?2 - auth_failures.first_at >= ?3 THEN 1 ELSE auth_failures.count + 1 END")
+        .bind(username, now, windowMs).run();
+    },
+    clearAuthFailures: async function (username) {
+      await db.prepare("DELETE FROM auth_failures WHERE username = ?1").bind(username).run();
     },
   };
 }

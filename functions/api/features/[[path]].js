@@ -36,7 +36,15 @@ async function authenticateB(env, request) {
     if (parts.length !== 3) return null;
     let payload;
     try { payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1]))); } catch (e) { return null; }
-    if (!payload || !payload.sub || !payload.exp || payload.exp < Date.now()) return null;
+    const nowMs = Date.now();
+    if (!payload || typeof payload.sub !== "string" || !payload.sub ||
+        !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) ||
+        payload.iat > nowMs + 60 * 1000 || payload.iat < nowMs - 30 * 24 * 3600 * 1000 - 60 * 1000 ||
+        payload.exp <= nowMs || payload.exp <= payload.iat ||
+        payload.exp - payload.iat > 30 * 24 * 3600 * 1000 ||
+        !Number.isInteger(payload.ver) || payload.ver < 1 ||
+        !Number.isInteger(payload.epoch) || payload.epoch < 0 ||
+        (payload.srv !== "B" && payload.srv !== "C")) return null;
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key,
