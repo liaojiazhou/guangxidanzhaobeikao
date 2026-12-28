@@ -177,13 +177,20 @@ async function verifyOwnToken(ctx, token) {
   const body = parts[0] + "." + parts[1];
   let payload;
   try { payload = JSON.parse(dec.decode(b64urlDecode(parts[1]))); } catch (e) { return null; }
-  if (!payload || !payload.sub || !payload.exp || payload.exp < Date.now()) return null;
+  const now = Date.now();
+  if (!payload || normUsername(payload.sub) !== payload.sub ||
+      !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) ||
+      payload.iat > now + 60 * 1000 || payload.iat < now - TOKEN_TTL_MS - 60 * 1000 ||
+      payload.exp <= now || payload.exp <= payload.iat || payload.exp - payload.iat > TOKEN_TTL_MS ||
+      !Number.isInteger(payload.ver) || payload.ver < 1 ||
+      !Number.isInteger(payload.epoch) || payload.epoch < 0 ||
+      (payload.srv !== "B" && payload.srv !== "C")) return null;
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
   if (!timingSafeEqual(b64urlEncode(new Uint8Array(sig)), parts[2])) return null;
   const account = await ctx.store.getAccount(payload.sub);
   if (!account) return null; // 本台还没复制到该账号：客户端应先登录/补写本台
-  if (epochOf(account) !== (payload.epoch || 0)) return null; // 已改密，旧令牌作废
+  if (epochOf(account) !== payload.epoch) return null; // 已改密，旧令牌作废
   return { username: account.username, via: "own", version: account.version };
 }
 // 向 A（Supabase）校验现有登录令牌，影子阶段兼容路径保留。
@@ -208,22 +215,29 @@ async function authenticate(ctx, request) {
   return verifyAToken(ctx, auth);
 }
 
-// ---------- 登录失败限速（单 isolate 内存，尽力而为；多 isolate 下不精确，见 PROTOCOL.md）----------
+// ---------- 登录失败限速（持久库原子计数；测试注入层才回退内存计数）----------
+// 部署顺序：必须先在 B/C 各自数据库执行 migration 建 auth_failures 表，再部署本函数，
+// 否则登录/改密会因缺表报错。B/C 计数互相独立，不共享。
 const failMap = new Map();
-function rateLimited(username) {
+async function rateLimited(ctx, username) {
+  if (ctx.store.rateLimited) return ctx.store.rateLimited(username);
   const rec = failMap.get(username);
   if (!rec) return 0;
   if (Date.now() - rec.first > 10 * 60 * 1000) { failMap.delete(username); return 0; }
   return rec.count >= 10 ? Math.ceil((rec.first + 10 * 60 * 1000 - Date.now()) / 1000) : 0;
 }
-function noteFail(username) {
+async function noteFail(ctx, username) {
+  if (ctx.store.noteAuthFailure) return ctx.store.noteAuthFailure(username);
   const now = Date.now();
   const rec = failMap.get(username);
   if (!rec || now - rec.first > 10 * 60 * 1000) failMap.set(username, { count: 1, first: now });
   else rec.count++;
   if (failMap.size > 5000) failMap.clear();
 }
-function noteOk(username) { failMap.delete(username); }
+async function noteOk(ctx, username) {
+  if (ctx.store.clearAuthFailures) return ctx.store.clearAuthFailures(username);
+  failMap.delete(username);
+}
 
 async function readJson(request, maxBytes) {
   const text = await request.text();
@@ -306,19 +320,19 @@ async function handleLogin(ctx, request) {
   const body = r.body || {};
   const username = normUsername(body.username);
   if (!username || !validPassword(body.password)) return json({ ok: false, error: "invalid-credentials" }, 401);
-  const wait = rateLimited(username);
+  const wait = await rateLimited(ctx, username);
   if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
   const account = await ctx.store.getAccount(username);
   if (!account) {
     await pbkdf2Hash(body.password, b64encode(new Uint8Array(16)), PBKDF2_ITERATIONS); // 抹平时序
-    noteFail(username);
+    await noteFail(ctx, username);
     return json({ ok: false, error: "invalid-credentials" }, 401);
   }
   if (!(await verifyPassword(body.password, account))) {
-    noteFail(username);
+    await noteFail(ctx, username);
     return json({ ok: false, error: "invalid-credentials" }, 401);
   }
-  noteOk(username);
+  await noteOk(ctx, username);
   const t = await issueToken(ctx, account);
   return json(Object.assign({ ok: true }, publicAccount(ctx, account), t));
 }
@@ -345,10 +359,10 @@ async function handleChangePassword(ctx, request) {
   const body = r.body || {};
   const username = normUsername(body.username);
   if (!username) return json({ ok: false, error: "bad-username" }, 400);
-  const wait = rateLimited(username);
+  const wait = await rateLimited(ctx, username);
   if (wait) return json({ ok: false, error: "rate-limited", retryAfter: wait }, 429);
   const cur = await ctx.store.getAccount(username);
-  if (!cur) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  if (!cur) { await noteFail(ctx, username); return json({ ok: false, error: "invalid-credentials" }, 401); }
   const cred = await credentialFrom(body, "newPassword", "newSalt", "newHash");
   if (!cred) return json({ ok: false, error: "bad-credential" }, 400);
   const version = validVersion(body.version, cur.version + 1);
@@ -367,7 +381,7 @@ async function handleChangePassword(ctx, request) {
       "change-password:" + username + ":" + body.eventId + ":" + version + ":" + cred.hash);
     oldOk = timingSafeEqual(expect, body.proof);
   }
-  if (!oldOk) { noteFail(username); return json({ ok: false, error: "invalid-credentials" }, 401); }
+  if (!oldOk) { await noteFail(ctx, username); return json({ ok: false, error: "invalid-credentials" }, 401); }
   if (version <= cur.version)
     return json({ ok: false, error: "version-conflict", version: cur.version, updated_at: cur.updated_at }, 409);
   const profile = body.profile !== undefined ? cleanProfile(body.profile) : Object.assign({}, cur.profile);
@@ -380,7 +394,7 @@ async function handleChangePassword(ctx, request) {
     return json({ ok: false, error: "version-conflict",
                   version: now ? now.version : cur.version, updated_at: now ? now.updated_at : cur.updated_at }, 409);
   }
-  noteOk(username);
+  await noteOk(ctx, username);
   const t = await issueToken(ctx, rec);
   return json(Object.assign({ ok: true }, publicAccount(ctx, rec), t,
     { ack: await accountAck(ctx, rec, body.eventId, { applied: true, deduped: false }) }));
@@ -708,6 +722,25 @@ function d1Store(db) {
         return { eventId: row.id, hash: row.hash, ts: Number(row.ts || 0), created_at: Number(row.created_at) };
       });
     },
+    rateLimited: async function (username) {
+      const now = Date.now(), windowMs = 10 * 60 * 1000;
+      const row = await db.prepare("SELECT first_at, count FROM auth_failures WHERE username = ?1").bind(username).first();
+      if (!row) return 0;
+      const first = Number(row.first_at), count = Number(row.count);
+      if (now - first >= windowMs) {
+        await db.prepare("DELETE FROM auth_failures WHERE username = ?1 AND first_at = ?2").bind(username, first).run();
+        return 0;
+      }
+      return count >= 10 ? Math.max(1, Math.ceil((first + windowMs - now) / 1000)) : 0;
+    },
+    noteAuthFailure: async function (username) {
+      const now = Date.now(), windowMs = 10 * 60 * 1000;
+      await db.prepare("INSERT INTO auth_failures (username, first_at, count) VALUES (?1, ?2, 1) ON CONFLICT(username) DO UPDATE SET first_at = CASE WHEN ?2 - auth_failures.first_at >= ?3 THEN ?2 ELSE auth_failures.first_at END, count = CASE WHEN ?2 - auth_failures.first_at >= ?3 THEN 1 ELSE auth_failures.count + 1 END")
+        .bind(username, now, windowMs).run();
+    },
+    clearAuthFailures: async function (username) {
+      await db.prepare("DELETE FROM auth_failures WHERE username = ?1").bind(username).run();
+    },
   };
 }
 async function onRequest(context) {
@@ -760,7 +793,15 @@ async function authenticateB(env, request) {
     if (parts.length !== 3) return null;
     let payload;
     try { payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1]))); } catch (e) { return null; }
-    if (!payload || !payload.sub || !payload.exp || payload.exp < Date.now()) return null;
+    const nowMs = Date.now();
+    if (!payload || typeof payload.sub !== "string" || !payload.sub ||
+        !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) ||
+        payload.iat > nowMs + 60 * 1000 || payload.iat < nowMs - 30 * 24 * 3600 * 1000 - 60 * 1000 ||
+        payload.exp <= nowMs || payload.exp <= payload.iat ||
+        payload.exp - payload.iat > 30 * 24 * 3600 * 1000 ||
+        !Number.isInteger(payload.ver) || payload.ver < 1 ||
+        !Number.isInteger(payload.epoch) || payload.epoch < 0 ||
+        (payload.srv !== "B" && payload.srv !== "C")) return null;
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key,
@@ -873,23 +914,31 @@ function makeFeaturesDbB(DB) {
       await run("UPDATE feedback SET status=?2 WHERE client_id=?1", id, status);
     },
     async listVisitorIp(limit) { return all("SELECT * FROM visitor_ip ORDER BY updated_at DESC LIMIT ?1", limit); },
-    async reserveDoubao(day, est, limit, cap) {
-      // 与现有 /api/grade 共用 ai_usage 同一计数；表不存在时先建（与旧接口一致）
+    // 通用每日限额预留（ai_usage，PK(day,provider)）：provider 可为 doubao/zhipu/bailu，
+    // 也可为 ip:<IP哈希>（每 IP 限额，est=0）。整批 count/est 原子预留，超任一限额返回 false。
+    // 与现有 /api/grade 共用 ai_usage 同一计数（豆包行不双份）；表不存在时先建（与旧接口一致）。
+    async reserveAi(day, provider, count, est, tokenLimit, callCap) {
       await run("CREATE TABLE IF NOT EXISTS ai_usage(day TEXT, provider TEXT, calls INTEGER, tokens INTEGER, PRIMARY KEY(day,provider))");
       const r = await first(
-        "INSERT INTO ai_usage(day,provider,calls,tokens) SELECT ?1,'doubao',1,?2 WHERE ?2<=?3 " +
-        "ON CONFLICT(day,provider) DO UPDATE SET calls=calls+1,tokens=tokens+excluded.tokens " +
-        "WHERE ai_usage.tokens+excluded.tokens<=?3 AND ai_usage.calls<?4 RETURNING tokens",
-        day, est, limit, cap);
+        "INSERT INTO ai_usage(day,provider,calls,tokens) SELECT ?1,?2,?3,?4 WHERE ?3<=?6 AND ?4<=?5 " +
+        "ON CONFLICT(day,provider) DO UPDATE SET calls=ai_usage.calls+excluded.calls,tokens=ai_usage.tokens+excluded.tokens " +
+        "WHERE ai_usage.calls+excluded.calls<=?6 AND ai_usage.tokens+excluded.tokens<=?5 RETURNING tokens",
+        day, provider, count, est, tokenLimit, callCap);
       return !!r;
     },
-    async settleDoubao(day, est, actual) {
+    async settleAi(day, provider, est, actual) {
       if (!actual) return;
-      await run("UPDATE ai_usage SET tokens=MAX(0,tokens-?2+?3) WHERE day=?1 AND provider='doubao'", day, est, actual);
+      await run("UPDATE ai_usage SET tokens=MAX(0,tokens-?3+?4) WHERE day=?1 AND provider=?2", day, provider, est, actual);
     },
-    async refundDoubao(day, est) {
-      await run("UPDATE ai_usage SET tokens=MAX(0,tokens-?2) WHERE day=?1 AND provider='doubao'", day, est);
+    // count=0 只退 token（打分失败组）；count>0 连调用次一起退（整批预留回滚）。
+    async refundAi(day, provider, count, est) {
+      await run("UPDATE ai_usage SET calls=MAX(0,calls-?3),tokens=MAX(0,tokens-?4) WHERE day=?1 AND provider=?2",
+        day, provider, count, est);
     },
+    // 旧名保留（豆包单组口径），内部走通用方法。
+    async reserveDoubao(day, est, limit, cap) { return this.reserveAi(day, "doubao", 1, est, limit, cap); },
+    async settleDoubao(day, est, actual) { return this.settleAi(day, "doubao", est, actual); },
+    async refundDoubao(day, est) { return this.refundAi(day, "doubao", 0, est); },
     async getGradeCache(id) { return first("SELECT result, username FROM ai_grade_cache WHERE event_id=?1", id); },
     async putGradeCache(id, username, provider, model, result, now) {
       await run(
@@ -910,7 +959,9 @@ function makeFeaturesDbB(DB) {
 // GET features/feedback 管理员列表
 // POST features/stats {action:heartbeat|report|guest_report, eventId, visitor_id,...}
 // GET|POST features/stats/list 管理员：{rows,guests,feedback,online}（形状同 A 的 ip-stats list）
-// POST features/grade {ping,provider} 公开探测；{provider,items,eventId} 需登录打分
+// POST features/grade {ping,provider} 公开探测；{provider,items,eventId} 登录/游客均可打分
+//   游客（无 token 或 token 无效）username=guest:<IP哈希>；每 IP 每天限额 + 各 provider 每日
+//   总限额（ai_usage 计数，超限 429 grade-limit），防直连密钥被封后服务端额度被刷爆。
 // GET features/admin/export?kind=leaderboard|feedback|user_ip|visitor_ip&cursor=&limit= 互备导出
 // POST features/admin/import {leaderboard,feedback,user_ip,visitor_ip} 互备幂等导入
 //   admin 两接口只认 X-Replicate-Secret（或 Bearer 同值），环境变量 REPLICATE_SECRET 缺失时 503 关闭。
@@ -1236,24 +1287,40 @@ zhipu: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
 doubao: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
 bailu: "https://bailucode.com/openapi/v1/chat/completions",
 };
-const withImg = provider!== "doubao" && sketches.length;
+// 带图只给白鹿：智谱 glm-4.7-flash 不带图（草图题只按文字答案打分），豆包同样不带。
+const withImg = provider === "bailu" && sketches.length;
 const content = withImg
 ? [{ type: "text", text: prompt},...sketches.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url}}))]
 : prompt;
 const payload = { model, messages: [{ role: "user", content}], temperature: 0.1, max_tokens: 800};
 if (provider === "zhipu") { payload.thinking = { type: "disabled"}; payload.response_format = { type: "json_object"};}
+// 智谱 429（繁忙限流）服务端退避重试 2 次（共 3 次尝试），仍不切备用模型；
+// 其余 provider / 其余状态码不重试，失败由客户端按协议切下一台/下一路。
+const maxAttempts = provider === "zhipu" ? 3 : 1;
+let data = null;
+for (let attempt = 0; attempt < maxAttempts; attempt++) {
 const ctrl = new AbortController();
 const timer = setTimeout(() => ctrl.abort(), 60000);
-let data;
+let r;
 try {
-const r = await ctx.fetchImpl(urls[provider], {
+r = await ctx.fetchImpl(urls[provider], {
 method: "POST", signal: ctrl.signal,
-headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`},
+// 显式 UA：白鹿上游在 Cloudflare 后，Neon/Node 默认签名会被 1010 拦截（403）；
+// B（Workers）默认签名能过，统一带服务端 UA 两台一致。
+headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
+"User-Agent": "danzhao-beikao-server/1.0 (Node.js)"},
 body: JSON.stringify(payload),
 });
 data = await r.json().catch(() => null);
-if (!r.ok) throw new Error(`ai http ${r.status} ${fClean(data && data.error && (data.error.code || data.error.type), 60)}`.trim());
 } finally { clearTimeout(timer);}
+if (r.ok) break;
+const err = new Error(`ai http ${r.status} ${fClean(data && data.error && (data.error.code || data.error.type), 60)} ${fClean(data && data.error && data.error.message, 120)}`.trim());
+err.status = r.status;
+if (r.status !== 429 || attempt === maxAttempts - 1) throw err;
+const retryAfter = Number(r.headers && r.headers.get && r.headers.get("retry-after"));
+const waitMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 5000) : (attempt === 0 ? 600 : 1800);
+await new Promise((resolve) => setTimeout(resolve, waitMs));
+}
 const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
 if (!text) throw new Error("ai empty");
 return { out: fParseAiJson(text), usage: Number(data && data.usage && data.usage.total_tokens) || 0};
@@ -1262,6 +1329,28 @@ function fGradeModel(ctx, provider, body) {
 if (provider === "zhipu") return GRADE_MODELS.zhipu; // 智谱固定 glm-4.7-flash，不切备用模型
 if (provider === "doubao") return fClean(ctx.getEnv("DOUBAO_MODEL"), 80) || GRADE_MODELS.doubao;
 return BAILU_MODELS.includes(body && body.model)? body.model: GRADE_MODELS.bailu;
+}
+// 每日限额（上海日期，ai_usage 计数，B/C 各自独立计数）：
+// - 每 IP 每天 GRADE_IP_DAILY_LIMIT 组（默认 60，游客/登录都算，provider 键 ip:<IP哈希>）；
+// - 各 provider 每日总限额：调用组数 + 预留 token（1500/组，按实际用量结算、失败退 token）。
+//   豆包保留原口径 DOUBAO_DAILY_TOKEN_LIMIT 默认 490000 / DOUBAO_DAILY_CALL_LIMIT 默认 1000；
+//   智谱 ZHIPU_DAILY_CALL_LIMIT 默认 2000 / ZHIPU_DAILY_TOKEN_LIMIT 默认 5000000；
+//   白鹿 BAILU_DAILY_CALL_LIMIT 默认 1000 / BAILU_DAILY_TOKEN_LIMIT 默认 2000000。
+//   限额设 0 = 当天关停该路（预留必然失败）。B/C 若共用同一把上游密钥，两台限额之和
+//   不要超过免费额度（同豆包旧口径，各台 env 分别调小）。
+function fGradeLimits(ctx, provider) {
+const P = provider.toUpperCase();
+const defCall = provider === "zhipu" ? 2000 : 1000;
+const defToken = provider === "doubao" ? 490000 : provider === "zhipu" ? 5000000 : 2000000;
+const envInt = (name, def, hi) => {
+const v = ctx.getEnv(name);
+return fClampInt(v === undefined || v === null || String(v).trim() === "" ? def : v, 0, hi);
+};
+return {
+callCap: envInt(P + "_DAILY_CALL_LIMIT", defCall, 100000),
+tokenLimit: envInt(P + "_DAILY_TOKEN_LIMIT", defToken, 10000000),
+ipCap: envInt("GRADE_IP_DAILY_LIMIT", 60, 10000),
+};
 }
 async function fGradePost(ctx, request) {
 const { body, error, status} = await fReadJson(request, 12 * 1024 * 1024);
@@ -1274,42 +1363,54 @@ const key = String(keyCandidates.find((v) => String(v || "").trim()) || "").trim
 const model = fGradeModel(ctx, provider, body);
 if (body.ping)
 return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
-const user = await ctx.verifyUser(request);
-if (!user) return json({ ok: false, error: "unauthorized"}, 401);
 if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider}, 503);
 const items = Array.isArray(body.items)? body.items.slice(0, 8): [];
 if (!items.length) return json({ ok: false, error: "no-items"}, 400);
+// 游客打分：无 token（或 token 已失效）不拒绝，username 用 guest+IP 哈希，
+// 登录照常记账号。缓存与限额都按此身份/IP 隔离，换 IP 拿不到别人的缓存结果。
+const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
+const ip = fReqIp(request, body.ip);
+const ipHash = await fSha256(ip || "unknown");
+const username = user? user.username: "guest:" + ipHash.slice(0, 16);
 const eventId = fEventId(body);
 if (eventId) {
 const cached = await ctx.db.getGradeCache(eventId);
-if (cached && cached.username === user.username) {
+if (cached && cached.username === username) {
 const result = typeof cached.result === "string"? JSON.parse(cached.result): cached.result;
 return json({...result, server: ctx.server, duplicate: true});
 }
 }
-// 本台内不跨 provider 回退（智谱繁忙也不切备用）；B 失败由客户端按协议切 C/旧线路
+// 先组好全部 prompt（坏 items 在占限额前就报错），再整批原子预留限额：
+// 先 provider 后 IP，IP 超限时把 provider 预留全额退回，不让超限请求烧上游额度；
+// 任一超限直接 429（不打 AI、不出半批结果），客户端据此切下一台/下一路或提示明天再来。
+let built;
+try { built = items.map((item) => fBuildPrompt(item)); }
+catch (e) { return json({ ok: false, error: "bad-items", detail: fClean(e && e.message, 80), provider, server: ctx.server}, 400); }
+const day = fTodaySH();
+const estPer = 1500, estTotal = estPer * items.length;
+const limits = fGradeLimits(ctx, provider);
+if (!(await ctx.db.reserveAi(day, provider, items.length, estTotal, limits.tokenLimit, limits.callCap)))
+return json({ ok: false, error: "grade-limit", scope: "provider", provider, server: ctx.server}, 429);
+if (!(await ctx.db.reserveAi(day, "ip:" + ipHash.slice(0, 32), items.length, 0, 10000000, limits.ipCap))) {
+try { await ctx.db.refundAi(day, provider, items.length, estTotal); } catch (_) {}
+return json({ ok: false, error: "grade-limit", scope: "ip", provider, server: ctx.server}, 429);
+}
+// 本台内不跨 provider 回退（智谱繁忙也不切备用）；B 失败由客户端按协议切 C/旧线路。
+// 失败组退回预留 token、调用次不退（防拿失败请求刷上游）；成功组按实际用量结算。
 const grades = new Array(items.length);
 let next = 0;
 async function worker() {
 while (next < items.length) {
 const i = next++;
-const { subs, prompt, sketches} = fBuildPrompt(items[i]);
-let day = "", est = 0;
-if (provider === "doubao") {
-day = fTodaySH(); est = 1500;
-const limit = fClampInt(ctx.getEnv("DOUBAO_DAILY_TOKEN_LIMIT") || 490000, 0, 10000000);
-const cap = fClampInt(ctx.getEnv("DOUBAO_DAILY_CALL_LIMIT") || 1000, 0, 100000);
-const ok = await ctx.db.reserveDoubao(day, est, limit, cap);
-if (!ok) throw new Error("doubao daily limit");
-}
+const { subs, prompt, sketches} = built[i];
 let res;
 try {
 res = await fCallAi(ctx, provider, key, model, prompt, sketches);
 } catch (e) {
-if (day) { try { await ctx.db.refundDoubao(day, est);} catch (_) {}}
+try { await ctx.db.refundAi(day, provider, 0, estPer); } catch (_) {}
 throw e;
 }
-if (day) { try { await ctx.db.settleDoubao(day, est, res.usage);} catch (_) {}}
+try { await ctx.db.settleAi(day, provider, estPer, res.usage); } catch (_) {}
 const arr = Array.isArray(res.out && res.out.subs)? res.out.subs: [];
 if (arr.length!== subs.length) throw new Error("subs mismatch");
 const graded = subs.map((s, j) => ({
@@ -1327,9 +1428,9 @@ await Promise.all([worker(), worker()]);
 } catch (e) {
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160), provider, server: ctx.server}, 502);
 }
-const result = { ok: true, grades, provider, model, fallback: false, server: ctx.server, duplicate: false};
+const result = { ok: true, grades, provider, model, fallback: false, guest: !user, server: ctx.server, duplicate: false};
 if (eventId) {
-try { await ctx.db.putGradeCache(eventId, user.username, provider, model, result, Date.now());} catch (_) {}
+try { await ctx.db.putGradeCache(eventId, username, provider, model, result, Date.now());} catch (_) {}
 }
 return json(result);
 }
@@ -1503,7 +1604,7 @@ async function onRequest(context) {
   const parts = Array.isArray(params.path) ? params.path : [params.path].filter(Boolean);
   return handleFeatures({
     server: "B", db: makeFeaturesDbB(env.DB),
-    getEnv: (k) => env[k], fetchImpl: fetch,
+    getEnv: (k) => env[k], fetchImpl: (...a) => fetch(...a),
     verifyUser: (req) => authenticateB(env, req),
   }, request, "features/" + parts.join("/"));
 }
