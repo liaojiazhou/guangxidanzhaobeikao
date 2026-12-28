@@ -202,9 +202,10 @@ function makeFeaturesDbB(DB) {
 // GET features/feedback 管理员列表
 // POST features/stats {action:heartbeat|report|guest_report, eventId, visitor_id,...}
 // GET|POST features/stats/list 管理员：{rows,guests,feedback,online}（形状同 A 的 ip-stats list）
-// POST features/grade {ping,provider} 公开探测；{provider,items,eventId} 登录/游客均可打分
-//   游客（无 token 或 token 无效）username=guest:<IP哈希>；每 IP 每天限额 + 各 provider 每日
-//   总限额（ai_usage 计数，超限 429 grade-limit），防直连密钥被封后服务端额度被刷爆。
+// POST features/grade {ping,provider} 公开探测（只回是否配置，不耗额度）；
+//   {provider,items,eventId} 仅登录用户可打分，无 token 或 token 无效一律 401。
+//   每 IP 每天限额 + 各 provider 每日总限额（ai_usage 计数，超限 429 grade-limit），
+//   防服务端额度被刷爆。
 // GET features/admin/export?kind=leaderboard|feedback|user_ip|visitor_ip&cursor=&limit= 互备导出
 // POST features/admin/import {leaderboard,feedback,user_ip,visitor_ip} 互备幂等导入
 //   admin 两接口只认 X-Replicate-Secret（或 Bearer 同值），环境变量 REPLICATE_SECRET 缺失时 503 关闭。
@@ -574,7 +575,7 @@ if (provider === "doubao") return fClean(ctx.getEnv("DOUBAO_MODEL"), 80) || GRAD
 return BAILU_MODELS.includes(body && body.model)? body.model: GRADE_MODELS.bailu;
 }
 // 每日限额（上海日期，ai_usage 计数，B/C 各自独立计数）：
-// - 每 IP 每天 GRADE_IP_DAILY_LIMIT 组（默认 60，游客/登录都算，provider 键 ip:<IP哈希>）；
+// - 每 IP 每天 GRADE_IP_DAILY_LIMIT 组（默认 60，登录用户按 IP 算，provider 键 ip:<IP哈希>）；
 // - 各 provider 每日总限额：调用组数 + 预留 token（1500/组，按实际用量结算、失败退 token）。
 //   豆包保留原口径 DOUBAO_DAILY_TOKEN_LIMIT 默认 490000 / DOUBAO_DAILY_CALL_LIMIT 默认 1000；
 //   智谱 ZHIPU_DAILY_CALL_LIMIT 默认 2000 / ZHIPU_DAILY_TOKEN_LIMIT 默认 5000000；
@@ -606,15 +607,15 @@ const key = String(keyCandidates.find((v) => String(v || "").trim()) || "").trim
 const model = fGradeModel(ctx, provider, body);
 if (body.ping)
 return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
+// AI 打分仅登录用户：无 token 或 token 已失效一律 401，游客不能打（小川 2026-12-28 定）。
+const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
+if (!user) return json({ ok: false, error: "unauthorized", reason: "login-required", provider, server: ctx.server}, 401);
 if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider}, 503);
 const items = Array.isArray(body.items)? body.items.slice(0, 8): [];
 if (!items.length) return json({ ok: false, error: "no-items"}, 400);
-// 游客打分：无 token（或 token 已失效）不拒绝，username 用 guest+IP 哈希，
-// 登录照常记账号。缓存与限额都按此身份/IP 隔离，换 IP 拿不到别人的缓存结果。
-const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
 const ip = fReqIp(request, body.ip);
 const ipHash = await fSha256(ip || "unknown");
-const username = user? user.username: "guest:" + ipHash.slice(0, 16);
+const username = user.username;
 const eventId = fEventId(body);
 if (eventId) {
 const cached = await ctx.db.getGradeCache(eventId);
@@ -671,7 +672,7 @@ await Promise.all([worker(), worker()]);
 } catch (e) {
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160), provider, server: ctx.server}, 502);
 }
-const result = { ok: true, grades, provider, model, fallback: false, guest: !user, server: ctx.server, duplicate: false};
+const result = { ok: true, grades, provider, model, fallback: false, guest: false, server: ctx.server, duplicate: false};
 if (eventId) {
 try { await ctx.db.putGradeCache(eventId, username, provider, model, result, Date.now());} catch (_) {}
 }
