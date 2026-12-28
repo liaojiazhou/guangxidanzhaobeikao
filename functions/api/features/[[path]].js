@@ -104,10 +104,11 @@ function makeFeaturesDbB(DB) {
       return Number(r && r.n) || 0;
     },
     async insertFeedback(r) {
+      try { await run("ALTER TABLE feedback ADD COLUMN images TEXT NOT NULL DEFAULT ''"); } catch (e) {}
       const res = await run(
-        "INSERT OR IGNORE INTO feedback(client_id,category,content,contact,account,display_name,visitor_hash,platform,app_version,ip,region,status,created_at) " +
-        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-        r.client_id, r.category, r.content, r.contact, r.account, r.display_name, r.visitor_hash,
+        "INSERT OR IGNORE INTO feedback(client_id,category,content,images,contact,account,display_name,visitor_hash,platform,app_version,ip,region,status,created_at) " +
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        r.client_id, r.category, r.content, r.images || "", r.contact, r.account, r.display_name, r.visitor_hash,
         r.platform, r.app_version, r.ip, r.region, r.status, r.created_at);
       return !!(res && res.meta && res.meta.changes);
     },
@@ -373,8 +374,20 @@ return json({ ok: true, server: ctx.server, duplicate: false, applied: rows.leng
 }
 
 // ---------- 反馈 ----------
+// 附图：最多3张压缩图 dataURL，单张<=200k字符、总<=550k；非法返回 null
+function fFeedbackImages(v) {
+if (v == null) return [];
+if (!Array.isArray(v) || v.length > 3) return null;
+let total = 0; const out = [];
+for (const x of v) {
+const t = String(x || "");
+if (t.length > 200000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(t)) return null;
+total += t.length; if (total > 550000) return null; out.push(t);
+}
+return out;
+}
 async function fFeedbackPost(ctx, request) {
-const { body, error, status} = await fReadJson(request, 65536);
+const { body, error, status} = await fReadJson(request, 900000);
 if (error) return json({ ok: false, error}, status);
 const clientId = fEventId(body);
 if (!clientId) return json({ ok: false, error: "eventId-required"}, 400);
@@ -382,6 +395,8 @@ const visitorId = String(body.visitor_id || "").trim();
 if (!/^[A-Za-z0-9_-]{16,64}$/.test(visitorId)) return json({ ok: false, error: "bad-visitor"}, 400);
 const content = fClean(body.content, 1000);
 if (content.length < 2) return json({ ok: false, error: "content-too-short"}, 400);
+const images = fFeedbackImages(body.images);
+if (images === null) return json({ ok: false, error: "bad-images"}, 400);
 // 重复先判：断网重试/双写不被限流误伤
 if (await ctx.db.getFeedback(clientId))
 return json({ ok: true, server: ctx.server, duplicate: true});
@@ -393,7 +408,7 @@ const user = request.headers.get("Authorization")? await ctx.verifyUser(request)
 const inserted = await ctx.db.insertFeedback({
 client_id: clientId,
 category: ["问题", "建议", "题目错误", "其他"].includes(body.category)? body.category: "问题",
-content, contact: fClean(body.contact, 50),
+content, images: JSON.stringify(images), contact: fClean(body.contact, 50),
 account: user? user.username: "",
 display_name: user? (fClean(body.display_name, 40) || user.username): "",
 visitor_hash: visitorHash,
@@ -406,7 +421,8 @@ return json({ ok: true, server: ctx.server, duplicate:!inserted});
 }
 function fFeedbackOut(r) {
 return {
-client_id: r.client_id, category: r.category, content: r.content, contact: r.contact,
+client_id: r.client_id, category: r.category, content: r.content,
+images: (() => { try { const a = JSON.parse(r.images || "[]"); return Array.isArray(a) ? a.filter((x) => /^data:image\//.test(String(x))).slice(0, 3) : []; } catch (e) { return []; } })(), contact: r.contact,
 account: r.account, display_name: r.display_name, platform: r.platform,
 app_version: r.app_version, ip: r.ip, region: r.region, status: r.status,
 created_at: fIso(r.created_at), created_at_ms: Number(r.created_at) || 0,
@@ -699,7 +715,7 @@ total: Number(r.total) || 0, correct: Number(r.correct) || 0, updated_at: Number
 } else if (kind === "feedback") {
 rows = await ctx.db.exportFeedback(Number(cur[0]) || 0, String(cur[1] || ""), limit + 1);
 keyOf = (r) => [Number(r.created_at) || 0, r.client_id];
-rows = rows.map((r) => ({ client_id: r.client_id, category: r.category, content: r.content,
+rows = rows.map((r) => ({ client_id: r.client_id, category: r.category, content: r.content, images: r.images || "",
 contact: r.contact, account: r.account, display_name: r.display_name, visitor_hash: r.visitor_hash,
 platform: r.platform, app_version: r.app_version, ip: r.ip, region: r.region, status: r.status,
 created_at: Number(r.created_at) || 0 }));
@@ -762,7 +778,8 @@ continue;
 }
 const inserted = await ctx.db.insertFeedback({ client_id: clientId,
 category: ["问题", "建议", "题目错误", "其他"].includes(r.category) ? r.category : "问题",
-content, contact: fClean(r.contact, 50), account: fClean(r.account, 64),
+content, images: JSON.stringify(fFeedbackImages(Array.isArray(r.images) ? r.images : (() => { try { return JSON.parse(r.images || "[]"); } catch (e) { return []; } })()) || []),
+contact: fClean(r.contact, 50), account: fClean(r.account, 64),
 display_name: fClean(r.display_name, 40), visitor_hash: fClean(r.visitor_hash, 128),
 platform: r.platform === "app" ? "app" : "web", app_version: fClean(r.app_version, 20),
 ip: fClean(r.ip, 45), region: fClean(r.region, 80), status: statusIn,
