@@ -3929,7 +3929,7 @@ html[data-theme="dark"] .landing-btn.apk{background:linear-gradient(160deg,rgba(
   <div id="paperRecordsPage" class="hidden">
     <div class="card" id="paperRecordsCard">
       <div class="row"><button class="btn ghost" id="paperRecordsBack">‹ 返回</button></div>
-      <h2>做过的试卷</h2>
+      <h2 id="paperRecordsTitle">做过的试卷</h2>
       
       <div id="paperRecords"><div class="empty">还没有做完的试卷。</div></div>
     </div>
@@ -4143,16 +4143,10 @@ html[data-theme="dark"] .landing-btn.apk{background:linear-gradient(160deg,rgba(
     <div id="aiSpeedWrap">
       <button type="button" class="menurow" id="aiSpeedToggle" aria-expanded="false"><span class="qic violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span><span class="qtx"><b>AI 打分</b><small>选打分用的 AI / 测速</small></span><span class="chev">›</span></button>
       <div id="aiSpeedEditor" class="subeditor hidden">
-        <label class="field">打分用哪个 AI<select id="aiPickSel">
-          <option value="auto">自动（四路谁先出分用谁）</option>
-          <option value="zhipu">智谱</option>
-          <option value="bailu">白鹿</option>
-          <option value="gongyi">幻城</option>
-          <option value="doubao">豆包</option>
-        </select></label>
+        <div style="font-size:14px;font-weight:700;margin:14px 0 8px">打分用哪个 AI</div><div id="aiPickChips"></div>
         <p class="muted" style="margin:6px 0">选定后只用那一路，失败会提示切回自动。</p>
-        <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>智谱直连</b><span id="aiMsZhipu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
-        <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>白鹿直连</b><span id="aiMsBailu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
+        <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>智谱服务器</b><span id="aiMsZhipu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
+        <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>白鹿服务器</b><span id="aiMsBailu" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
         <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>公益直连</b><span id="aiMsGongyi" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
         <div class="tri-row" style="display:flex;align-items:center;justify-content:space-between;padding:10px 2px"><b>豆包服务器</b><span id="aiMsDoubao" style="font-variant-numeric:tabular-nums;font-weight:600">未测速</span></div>
         <p class="muted" style="margin:6px 0">各家模型/线路不同，延迟不可直接横向比较；测速会发真实小请求、消耗少量额度，没必要别反复测。</p><button class="btn" id="aiSpeedBtn" type="button">开始测速</button>
@@ -4172,6 +4166,11 @@ html[data-theme="dark"] .landing-btn.apk{background:linear-gradient(160deg,rgba(
         </select></label>
         <label class="field">内容<textarea id="feedbackContent" maxlength="1000" rows="4" placeholder="请描述遇到的问题"></textarea></label>
         <label class="field">联系方式（选填）<input id="feedbackContact" type="text" maxlength="50" placeholder="请输入微信或 QQ"></label>
+        <div class="field"><span>图片（选填，最多3张）</span>
+          <button class="btn ghost" id="feedbackImgBtn" type="button" style="margin-top:6px">＋ 添加图片</button>
+          <input id="feedbackImgInput" type="file" accept="image/*" multiple class="hidden">
+          <div id="feedbackImgList" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
+        </div>
         <button class="btn" id="feedbackSubmit" type="button">提交反馈</button>
       </div>
     </div>
@@ -4831,12 +4830,13 @@ function cloudRaceConfig(field,cacheKey,validFn){
    本地缓存只作断网兜底，绝不优先用旧密钥。 */
 var cached=null;
 try{cached=JSON.parse(localStorage.getItem(cacheKey)||"null");}catch(e){}
+if(cached&&validFn(cached.config)&&String(cached.config.date||"")===aiRaceToday()&&cached.ts&&Date.now()-cached.ts<900000)return Promise.resolve(cached.config);
 return new Promise(function(resolve){
 var done=false,left=AI_RACE_URLS.length,primaryValid=false,best=null,bestVer=-1;
 function finish(){
 if(done)return;done=true;
 if(best){
-try{localStorage.setItem(cacheKey,JSON.stringify({day:aiRaceToday(),version:bestVer,config:best}));}catch(e){}
+try{localStorage.setItem(cacheKey,JSON.stringify({day:aiRaceToday(),version:bestVer,config:best,ts:Date.now()}));}catch(e){}
 resolve(best);return;
 }
 if(cached&&validFn(cached.config)){resolve(cached.config);return;}
@@ -5001,7 +5001,18 @@ return{score:graded.reduce(function(x,y){return x+y.score;},0),subs:graded,
 provider:g.provider||provider,model:g.model||"",fallback:!!g.fallback};
 });
 }
+/* AI 打分仅登录用户（小川 2026-12-28 定）：游客不发任何打分请求（含幻城直连），
+   服务端 B/C/旧线路也已关游客（401），这里先拦并给明确提示、保留本地分。 */
+function dzAiSession(){
+try{var _s=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");
+return (_s&&_s.username&&(_s.triOwnToken||_s.access_token))?_s:null;}catch(e){return null;}
+}
+function dzAiLoggedIn(){return !!dzAiSession();}
+function dzAiRequireLogin(){
+if(!dzAiLoggedIn())throw new Error("AI打分需登录，登录后才能打分");
+}
 function gradeFetchGongyi(payload,timeoutMs,outerSignal){
+dzAiRequireLogin();
 var items=Array.isArray(payload&&payload.items)?payload.items:[];
 if(!items.length)throw new Error("no items");
 return aiRaceConfig().then(function(cfg){
@@ -5009,14 +5020,17 @@ if(!cfg)throw new Error("no aiRace config");
 var base=String(cfg.baseUrl).replace(/\/+$/,"");
 var url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
 return Promise.all(items.map(function(item){
+var g0=Date.now();
 function gpost(){
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||30000,30000));
+/* 单组最长等4分钟，且不超出本轮总预算剩余时间 */
+var gBudget=Math.max(1000,Math.min(240000,(timeoutMs||DZ_AI_BUDGET_MS)-(Date.now()-g0)));
+var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},gBudget);
 if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
 else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
 return fetch(url,{method:"POST",
 headers:{"Content-Type":"application/json",Authorization:"Bearer "+cfg.key},
-body:JSON.stringify({model:cfg.model,temperature:0,max_tokens:768,thinking:{type:"disabled"},
+body:JSON.stringify({model:cfg.model,temperature:0,max_tokens:512,thinking:{type:"disabled"},
 messages:[{role:"user",content:aiRaceContent(item,true)}]}),
 signal:ctrl?ctrl.signal:undefined
 }).then(function(r){
@@ -5025,12 +5039,12 @@ if(!r.ok)throw new Error("gongyi http "+r.status);
 return r.json();
 }).catch(function(e){clearTimeout(timer);throw e;});
 }
-/* 幻城上游间歇522/断连：429/5xx/网络失败退避重试一次（自动模式其余路先出分会取消本路） */
-var g0=Date.now();
+/* 幻城上游间歇522/断连：429/5xx/网络失败退避重试（自动模式其余路先出分会取消本路）；
+   重试轮次与间隔都算进本轮预算，剩余不足20秒不再重试 */
 function gtry(n){return gpost().catch(function(e){
 var msg=String((e&&e.message)||e||"");
-if(n<1&&Date.now()-g0<12000&&!(outerSignal&&outerSignal.aborted)&&!/abort/i.test(msg)&&(/gongyi http (429|5\d\d)|gongyi empty/.test(msg)||/fetch|network|load failed/i.test(msg)))
-return new Promise(function(res){setTimeout(res,900);}).then(function(){return gtry(n+1);});
+if(n<2&&(timeoutMs||DZ_AI_BUDGET_MS)-(Date.now()-g0)>20000&&!(outerSignal&&outerSignal.aborted)&&!/abort/i.test(msg)&&(/gongyi http (429|5\d\d)|gongyi empty/.test(msg)||/fetch|network|load failed/i.test(msg)))
+return new Promise(function(res){setTimeout(res,2000*(n+1));}).then(function(){return gtry(n+1);});
 throw e;});}
 return gtry(0).then(function(data){
 var content=data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content;
@@ -5050,106 +5064,47 @@ return{grades:grades,provider:"gongyi",model:cfg.model,fallback:false,raceWinner
 });
 }
 
-/* 豆包服务器打分：密钥藏 Cloudflare，服务器每日限额49万 */
-function gradeFetchDoubaoDirect(payload,timeoutMs,outerSignal){
-/* 豆包走Cloudflare服务器藏密钥：软件不带密钥，服务器每日限额49万防刷欠费；
+/* 服务器打分（豆包/智谱/白鹿）：密钥藏服务器，仅登录用户带令牌打分，游客不发请求。
+   白鹿直连多 IP 被封、智谱直连 429，故三家都不再手机直连；
    B/C 都挂时链里还有 A grade-answer（实际智谱/白鹿），provider 按响应实际值标注 */
+function gradeFetchServer(payload,timeoutMs,outerSignal,provider){
+dzAiRequireLogin();
+provider=["doubao","zhipu","bailu"].indexOf(provider)>=0?provider:"doubao";
 var items=Array.isArray(payload&&payload.items)?payload.items:[];
 if(!items.length)throw new Error("no items");
-var _gs0=null;try{_gs0=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
-if(!_gs0||!(_gs0.access_token||_gs0.triOwnToken))throw new Error("豆包需登录后使用，可在设置里切回自动");
-var reservation=doubaoReserve({},items.length,1500*items.length);
-if(!reservation)throw new Error("doubao daily limit");
+/* 本地每日限额只管豆包（防刷欠费），智谱/白鹿服务器打分不占豆包额度 */
+if(provider==="doubao"&&!doubaoReserve({},items.length,1500*items.length))throw new Error("doubao daily limit");
 var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||25000,25000));
+/* 单路超时跟随本轮预算（最高10分钟），不再25秒误杀正在打分的服务端请求 */
+var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||DZ_AI_BUDGET_MS,DZ_AI_BUDGET_MS));
 if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
 else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
-var _gs=null;try{_gs=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
-/* 豆包顺序故障转移 B->C->A->旧 /api/grade（同 eventId 不并行双发）；
-   三重保护模块未就绪时退回旧线路直连 */
+var _gs=dzAiSession();
+/* 顺序故障转移 B->C->A->旧 /api/grade（同 eventId 不并行双发），全程带登录令牌；
+   三重保护模块未就绪时退回旧线路（旧线路服务端同样只认登录令牌） */
 var _gradeP=(window.__dzTri&&window.__dzTri.gradeDoubao)
-?window.__dzTri.gradeDoubao(items,_gs,Math.min(timeoutMs||35000,35000),outerSignal)
+?window.__dzTri.gradeDoubao(items,_gs,Math.min(timeoutMs||DZ_AI_BUDGET_MS,DZ_AI_BUDGET_MS),outerSignal,provider)
 :fetch("https://danzhao-beikao.pages.dev/api/grade",{method:"POST",
 headers:Object.assign({"Content-Type":"application/json"},
 (_gs&&_gs.access_token)?{Authorization:"Bearer "+_gs.access_token}:{}),
-body:JSON.stringify({provider:"doubao",items:items}),
+body:JSON.stringify({provider:provider,items:items}),
 signal:ctrl?ctrl.signal:undefined
-}).then(function(r){if(!r.ok)throw new Error("doubao http "+r.status);return r.json();});
+}).then(function(r){if(!r.ok)throw new Error(provider+" http "+r.status);return r.json();});
 return _gradeP.then(function(data){clearTimeout(timer);
+/* 选定哪家就必须哪家出分：故障转移到 A 台等线路若实际换了 provider（如选豆包却白鹿打），
+   这份分不能冒充选定的那家，直接拒收让本路失败（自动模式其余路继续竞速） */
+if(data&&data.provider&&data.provider!==provider)throw new Error(provider+" provider-mismatch-"+data.provider);
 var grades=Array.isArray(data&&data.grades)?data.grades:[];
-if(!grades.length)throw new Error("doubao empty");
-grades=aiSanitizeGrades(items,grades,data.provider||"doubao");
-return{grades:grades,provider:data.provider||"doubao",model:data.model||"doubao-seed-evolving",fallback:!!data.fallback,raceWinner:"doubao"};
+if(!grades.length)throw new Error(provider+" empty");
+grades=aiSanitizeGrades(items,grades,data.provider||provider);
+return{grades:grades,provider:data.provider||provider,
+model:data.model||(provider==="doubao"?"doubao-seed-evolving":(provider==="zhipu"?"glm-4.7-flash":"bailu-2.8-nvfp8")),
+fallback:!!data.fallback,raceWinner:provider};
 }).catch(function(e){clearTimeout(timer);throw e;});
 }
+function gradeFetchDoubaoDirect(payload,timeoutMs,outerSignal){return gradeFetchServer(payload,timeoutMs,outerSignal,"doubao");}
+/* 白鹿/智谱手机直连打分已删除：白鹿直连多 IP 被封、智谱直连 429，统一走 gradeFetchServer 服务器打分 */
 
-/* 白鹿直连打分：用当日 bailuRace 密钥手机直连，带草图附图识图 */
-function gradeFetchBailuDirect(payload,timeoutMs,outerSignal){
-var items=Array.isArray(payload&&payload.items)?payload.items:[];
-if(!items.length)throw new Error("no items");
-return bailuRaceConfig().then(function(cfg){
-if(!cfg)throw new Error("no bailuRace config");
-return Promise.all(items.map(function(item){
-var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
-var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},Math.min(timeoutMs||40000,40000));
-if(outerSignal&&ctrl){if(outerSignal.aborted)try{ctrl.abort();}catch(e){}
-else if(outerSignal.addEventListener)outerSignal.addEventListener("abort",function(){try{ctrl.abort();}catch(e){}});}
-return fetch("https://bailucode.com/openapi/v1/chat/completions",{method:"POST",
-headers:{"Content-Type":"application/json",Authorization:"Bearer "+cfg.key},
-body:JSON.stringify({model:cfg.model,temperature:0,max_tokens:768,
-messages:[{role:"user",content:aiRaceContent(item)}]}),
-signal:ctrl?ctrl.signal:undefined
-}).then(function(r){clearTimeout(timer);if(!r.ok)throw new Error("bailu-direct http "+r.status);return r.json();})
-.then(function(data){
-var content=data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content;
-if(!content)throw new Error("bailu-direct empty");
-var out=aiRaceParse(content),arr=Array.isArray(out.subs)?out.subs:[];
-var subs=(item.subs||[]).slice(0,8);
-while(arr.length<subs.length)arr.push({score:0,comment:"未评到"});arr=arr.slice(0,subs.length);
-var graded=subs.map(function(s,i){
-var sc=Number(arr[i]&&arr[i].score);if(!isFinite(sc))throw new Error("bailu-direct bad score");
-return aiSanitizeSub(s,sc,(arr[i]&&arr[i].comment)||"","bailu");});
-return{score:graded.reduce(function(a,x){return a+x.score;},0),subs:graded,
-provider:"bailu",model:cfg.model,fallback:false};
-}).catch(function(e){clearTimeout(timer);throw e;});
-})).then(function(grades){
-return{grades:grades,provider:"bailu",model:cfg.model,fallback:false,raceWinner:"bailu"};
-});
-});
-}
-/* 智谱手机直连打分：云端 zhipuRace 每日密钥，原生桥直连官方接口 */
-function gradeFetchZhipuDirect(payload,timeoutMs,outerSignal){
-var items=Array.isArray(payload&&payload.items)?payload.items:[];
-if(!items.length)throw new Error("no items");
-return zhipuRaceConfig().then(function(cfg){
-if(!cfg)throw new Error("no zhipuRace config");
-return Promise.all(items.map(function(item){
-function zpost(){return nativeZhipuPost(cfg.key,{model:"glm-4.7-flash",temperature:0,max_tokens:768,thinking:{type:"disabled"},
-messages:[{role:"user",content:aiRaceContent(item,true)}]},Math.min(timeoutMs||25000,25000),outerSignal);}
-/* glm-4.7-flash 间歇429繁忙(1305)：只重试本模型，退避等待后重发，不切备用模型 */
-function ztry(n){return zpost().then(function(r){
-if(r.status===429&&n<4&&!(outerSignal&&outerSignal.aborted))
-return new Promise(function(res){setTimeout(res,[700,1400,2600,4200][n]);}).then(function(){return ztry(n+1);});
-return r;});}
-return ztry(0).then(function(r){
-if(r.status<200||r.status>=300)throw new Error("zhipu-direct http "+r.status);
-var data;try{data=JSON.parse(r.text);}catch(e){throw new Error("zhipu-direct bad json");}
-var content=data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content;
-if(!content)throw new Error("zhipu-direct empty");
-var out=aiRaceParse(content),arr=Array.isArray(out.subs)?out.subs:[];
-var subs=(item.subs||[]).slice(0,8);
-while(arr.length<subs.length)arr.push({score:0,comment:"未评到"});arr=arr.slice(0,subs.length);
-var graded=subs.map(function(s,i){
-var sc=Number(arr[i]&&arr[i].score);if(!isFinite(sc))throw new Error("zhipu-direct bad score");
-return aiSanitizeSub(s,sc,(arr[i]&&arr[i].comment)||"","zhipu");});
-return{score:graded.reduce(function(a,x){return a+x.score;},0),subs:graded,
-provider:"zhipu",model:"glm-4.7-flash",fallback:false};
-});
-})).then(function(grades){
-return{grades:grades,provider:"zhipu",model:"glm-4.7-flash",fallback:false,raceWinner:"zhipu"};
-});
-});
-}
 function gradeShortPayload(payload){
 return{provider:"bailu",fast:true,items:(payload.items||[]).map(function(item){
 return{subj:item.subj,title:String(item.title||"").slice(0,80),material:String(item.material||"").slice(0,350),
@@ -5158,14 +5113,90 @@ reference:String(sub.reference||"").slice(0,220),rubric:(sub.rubric||[]).slice(0
 answer:String(sub.answer||"").slice(0,500),sketch:(String(sub.sketch||"").length>400000?"":String(sub.sketch||""))};})};})};
 }
 function dzAiPick(){try{var v=localStorage.getItem("dz_ai_pick");return["zhipu","bailu","gongyi","doubao"].indexOf(v)>=0?v:"auto";}catch(e){return"auto";}}
-function gradeFetchPayload(payload,timeoutMs){
-var short=gradeShortPayload(payload);var pick=dzAiPick();
-/* 四路全并行打分：智谱/白鹿/公益/豆包服务器同时开跑，谁先出有效分数显示谁，其余取消 */
+var DZ_PICK_OPTS=[["auto","自动"],["doubao","豆包"],["zhipu","智谱"],["bailu","白鹿"],["gongyi","幻城"]];
+function dzPickHTML(id,cur,dis){return '<div class="dz-pick" id="'+id+'" role="radiogroup" aria-label="选择打分用的 AI">'+DZ_PICK_OPTS.map(function(o){var on=o[0]===cur;return '<button type="button" class="dz-pick-btn'+(on?" on":"")+'" data-pick="'+o[0]+'" data-label="'+o[1]+'" role="radio" aria-checked="'+(on?"true":"false")+'"'+(dis?" disabled":"")+'>'+(on?"✓ ":"")+o[1]+"</button>";}).join("")+"</div>";}
+function dzPickSync(v){document.querySelectorAll(".dz-pick-btn").forEach(function(b){var on=b.getAttribute("data-pick")===v;b.classList.toggle("on",on);b.setAttribute("aria-checked",on?"true":"false");b.textContent=(on?"✓ ":"")+b.getAttribute("data-label");});}
+function dzPickBind(id,onChange){var box=document.getElementById(id);if(!box)return;box.querySelectorAll(".dz-pick-btn").forEach(function(b){b.addEventListener("click",function(){if(b.disabled)return;var v=b.getAttribute("data-pick");try{localStorage.setItem("dz_ai_pick",v);}catch(e){}dzPickSync(v);if(onChange)onChange(v);});});}
+/* dzPickHTML 等定义在本 IIFE 内，试卷记录/设置/大题单练在闭包外调用，必须挂 window 否则启动 ReferenceError */
+window.dzAiPick=dzAiPick;window.dzPickHTML=dzPickHTML;window.dzPickSync=dzPickSync;window.dzPickBind=dzPickBind;
+
+
+/* ===== AI 打分预计时间（按实测算，不写死）=====
+   每路最近一次成功打分的耗时/组数存 localStorage dz_ai_latency：
+   {doubao|zhipu|bailu|gongyi:{ms,groups,perGroupSec,samples,at,pingMs,pingAt}}
+   预计秒 = 单组实测延迟 × 大题组数 ÷ 并发2（服务端2并发）。
+   自动模式四路并行谁先出分用谁，预计按最快一路的单组实测算；
+   手动选一路按那一路算。无打分实测时用测速 ping 估算，再没有用默认单组秒数。
+   后台总预算上限 10 分钟（DZ_AI_BUDGET_MS），单轮/重试/间隔都算进这 10 分钟。 */
+var DZ_AI_BUDGET_MS=600000,DZ_AI_CONCURRENCY=2,DZ_AI_DEFAULT_PER_GROUP_SEC=40;
+function dzAiLatencyLoad(){try{var v=JSON.parse(localStorage.getItem("dz_ai_latency")||"null");return (v&&typeof v==="object")?v:{};}catch(e){return{};}}
+function dzAiLatencySave(v){try{localStorage.setItem("dz_ai_latency",JSON.stringify(v));}catch(e){}}
+function dzAiRecordLatency(provider,ms,groups){
+  if(!provider||!(ms>0)||!(groups>0))return;
+  var all=dzAiLatencyLoad(),old=all[provider]||{},per=ms/1000/groups;
+  /* 最近一次为主、与历史各占一半平滑，免得一次异常快/慢把预计带偏 */
+  var smooth=(old.perGroupSec>0)?(old.perGroupSec*0.5+per*0.5):per;
+  all[provider]={ms:Math.round(ms),groups:groups,perGroupSec:Math.round(smooth*10)/10,
+    samples:(old.samples||0)+1,at:Date.now(),pingMs:old.pingMs||0,pingAt:old.pingAt||0};
+  dzAiLatencySave(all);
+}
+function dzAiRecordPing(provider,ms){
+  if(!provider||!(ms>0))return;
+  var all=dzAiLatencyLoad(),old=all[provider]||{};
+  old.pingMs=Math.round(ms);old.pingAt=Date.now();all[provider]=old;dzAiLatencySave(all);
+}
+function dzAiPerGroupSec(){
+  var all=dzAiLatencyLoad(),pick=dzAiPick(),now=Date.now(),fresh=30*24*3600*1000;
+  function measured(name){var r=all[name];return (r&&r.perGroupSec>0&&now-(r.at||0)<fresh)?r.perGroupSec:0;}
+  var sec=0;
+  if(pick!=="auto")sec=measured(pick);
+  if(!sec){["doubao","zhipu","bailu","gongyi"].forEach(function(n){var v=measured(n);if(v&&(!sec||v<sec))sec=v;});}
+  if(sec)return{sec:sec,source:"measured"};
+  var ping=0;
+  function pingOf(name){var r=all[name];return (r&&r.pingMs>0&&now-(r.pingAt||0)<fresh)?r.pingMs:0;}
+  if(pick!=="auto")ping=pingOf(pick);
+  if(!ping){["doubao","zhipu","bailu","gongyi"].forEach(function(n){var v=pingOf(n);if(v&&(!ping||v<ping))ping=v;});}
+  if(ping)return{sec:Math.min(60,Math.max(35,35+ping/1000*5)),source:"ping"};
+  return{sec:DZ_AI_DEFAULT_PER_GROUP_SEC,source:"default"};
+}
+function dzAiFmtSec(sec){
+  sec=Math.max(1,Math.round(sec));
+  var m=Math.floor(sec/60),r=sec%60;
+  if(!m)return r+" 秒";
+  return m+" 分钟"+(r?r+" 秒":"");
+}
+function dzAiEta(groups,startedAt){
+  groups=Math.max(1,Number(groups)||1);
+  var info=dzAiPerGroupSec();
+  var etaSec=Math.ceil(info.sec*groups/DZ_AI_CONCURRENCY);
+  var perTxt=String(Math.round(info.sec*10)/10).replace(/\.0$/,"");
+  var basis=(info.source==="measured"?"按最近实测每组约 ":"暂无打分实测，"+(info.source==="ping"?"按测速延迟估算每组约 ":"按默认每组约 "))
+    +perTxt+" 秒×"+groups+" 组÷并发"+DZ_AI_CONCURRENCY;
+  var waited=startedAt?Math.max(0,Math.floor((Date.now()-startedAt)/1000)):0;
+  return{etaSec:etaSec,perGroupSec:info.sec,source:info.source,groups:groups,waitedSec:waited,
+    text:"预计约 "+dzAiFmtSec(etaSec)+"（"+basis+"）"};
+}
+function dzAiEtaText(groups,startedAt){
+  var e=dzAiEta(groups,startedAt),t=e.text;
+  if(startedAt)t+="，已等 "+e.waitedSec+" 秒"+(e.waitedSec>e.etaSec?"（已超过预计，仍在后台打，最长等 10 分钟）":"");
+  return t;
+}
+window.__dzAiEta={eta:dzAiEta,text:dzAiEtaText,record:dzAiRecordLatency,recordPing:dzAiRecordPing,
+  perGroupSec:dzAiPerGroupSec,budgetMs:DZ_AI_BUDGET_MS,concurrency:DZ_AI_CONCURRENCY};
+function gradeFetchPayload(payload,timeoutMs,pickOverride){
+if(!dzAiLoggedIn())return Promise.reject(new Error("AI打分需登录，登录后才能打分"));
+var short=gradeShortPayload(payload);
+/* 选定快照：调用方传了 pick 就以它为准（后台任务存的当时选择），中途改选不影响这一轮；
+   选定某家只跑那一路，自动才四路竞速 */
+var pick=["auto","doubao","zhipu","bailu","gongyi"].indexOf(pickOverride)>=0?pickOverride:dzAiPick();
+/* 四路全并行打分：豆包/智谱/白鹿走服务器 + 公益(幻城)直连，谁先出有效分数显示谁，其余取消；
+   手动选智谱/白鹿/豆包也走同一条服务器 lane（不再直连），选幻城走公益直连 */
 function attempt(ms){
 var ctrls=[0,1,2,3].map(function(){return (typeof AbortController!=="undefined")?new AbortController():null;});
 function sig(i){return ctrls[i]?ctrls[i].signal:undefined;}
-var lanes={zhipu:function(){return gradeFetchZhipuDirect(short,ms,sig(0));},gongyi:function(){return gradeFetchGongyi(short,ms,sig(1));},bailu:function(){return gradeFetchBailuDirect(short,ms,sig(2));},doubao:function(){return gradeFetchDoubaoDirect(short,ms,sig(3));}};
+var lanes={doubao:function(){return gradeFetchServer(short,ms,sig(0),"doubao");},zhipu:function(){return gradeFetchServer(short,ms,sig(1),"zhipu");},bailu:function(){return gradeFetchServer(short,ms,sig(2),"bailu");},gongyi:function(){return gradeFetchGongyi(short,ms,sig(3));}};
 var names=pick==="auto"?Object.keys(lanes):[pick];
+var attemptAt=Date.now();
 var jobs=names.map(function(n){try{return lanes[n]();}catch(e){return Promise.reject(e);}});
 return new Promise(function(resolve,reject){
 var done=false,failed=0,errs=[];
@@ -5176,17 +5207,30 @@ function win(d,idx){if(done)return;done=true;
 function fail(e){if(done)return;errs.push(e);if(++failed>=jobs.length){
  var busy=errs.some(function(x){return /abort|timeout|429|503|繁忙/i.test(String((x&&x.message)||x||""));});
  var nm={zhipu:"智谱",bailu:"白鹿",gongyi:"幻城",doubao:"豆包"}[pick];
- var special=errs.map(function(x){return String((x&&x.message)||x||"");}).filter(function(m){return /需登录/.test(m);})[0];
-reject(new Error(special||(pick!=="auto"?(nm+"打分失败，可在设置里切回自动"):(busy?"AI繁忙或超时":"没网或接口忙"))));}}
-var laneIdx={zhipu:0,gongyi:1,bailu:2,doubao:3};jobs.forEach(function(j,i){j.then(function(d){win(d,laneIdx[names[i]]);},fail);});
+var needLogin=errs.some(function(x){return /需登录|login-required|http 401|grade-http-401/i.test(String((x&&x.message)||x||""));});
+reject(new Error(needLogin?"AI打分需登录，登录后才能打分":(pick!=="auto"?(nm+"打分失败，可切回自动再试"):(busy?"AI繁忙或超时":"没网或接口忙"))));}}
+var laneIdx={doubao:0,zhipu:1,bailu:2,gongyi:3};jobs.forEach(function(j,i){j.then(function(d){if(!d||d.provider!==names[i]){fail(new Error(names[i]+" provider-mismatch"));return;}dzAiRecordLatency(names[i],Date.now()-attemptAt,(short.items||[]).length||1);win(d,laneIdx[names[i]]);},fail);});
 });
 }
-var t0=Date.now();
-return attempt(40000).catch(function(e){
-if(/需登录|no .* config/.test(String((e&&e.message)||e||"")))throw e;
-if(Date.now()-t0>35000)throw e; /* 慢超时不重试第二轮,免得单选模式等太久;快失败才重试 */
-return attempt(30000);
+/* 总预算最高10分钟：单轮四路并行时长按预计放大（预计×1.8，夹在2-7分钟），
+   失败后退避重试（间隔10秒起、最高60秒、最多10轮），轮次与间隔全部算进总预算，超了就停、保留本地分 */
+var budget=Math.max(30000,Math.min(timeoutMs||DZ_AI_BUDGET_MS,DZ_AI_BUDGET_MS));
+var t0=Date.now(),tries=0;
+function run(){
+tries++;
+var remain=budget-(Date.now()-t0);
+if(remain<5000)return Promise.reject(new Error("AI打分超时"));
+var etaMs=dzAiEta((short.items||[]).length||1).etaSec*1000;
+var attemptMs=Math.min(Math.max(5000,remain-4000),Math.max(120000,Math.min(420000,etaMs*1.8)));
+return attempt(attemptMs).catch(function(e){
+if(/no .* config|需登录/.test(String((e&&e.message)||e||"")))throw e;
+var left=budget-(Date.now()-t0);
+if(left<15000||tries>=10)throw e;
+var wait=Math.min(60000,10000*tries,Math.max(0,left-10000));
+return new Promise(function(res){setTimeout(res,wait);}).then(run);
 });
+}
+return run();
 }
 function gradeItemsPayload(openIds,openAnswers,provider){
 return{provider:provider,items:openIds.map(function(id,i){
@@ -5201,44 +5245,34 @@ answer:(ans[j]&&ans[j].t)||"",sketch:(ans[j]&&ans[j].sk)||""};
 }
 /* 轻量探测：三条线路并行测延迟，哪条先通记哪条，打分时优先走它。
    以前逐条试、每条等5秒，国内直连卡住时测速要等十几秒，看着像测不到。 */
-/* 设置 AI 测速：智谱/白鹿/公益直连+豆包服务器真实小请求延迟 */
+/* 设置 AI 测速：豆包/智谱/白鹿测服务器 ping（公开探测不耗额度）；公益测速是真实小请求，仅登录可测 */
 function probeDirect(provider){
-var cfgP;
-if(provider==="zhipu"){
-var t0z=Date.now();
-return zhipuRaceConfig().then(function(cfg){
-if(!cfg)return{ok:false,ms:0,provider:provider,status:0,reason:"no-config"};
-function zprobe(){var ts=Date.now();
-return nativeZhipuPost(cfg.key,{model:"glm-4.7-flash",temperature:0,max_tokens:1,thinking:{type:"disabled"},
-messages:[{role:"user",content:"只回1"}]},15000,null).then(function(r){r.ms=Date.now()-ts;return r;});}
-/* glm-4.7-flash 间歇429繁忙(1305)：只重试本模型，成功显示成功那次的真实延迟 */
-function ztry(n){return zprobe().then(function(r){
-if(r.status===429&&n<1)
-return new Promise(function(res){setTimeout(res,1200);}).then(function(){return ztry(n+1);});
-return{ok:r.status>=200&&r.status<300,ms:r.ms,provider:provider,status:r.status,model:"glm-4.7-flash",retries:n};
-});}
-return ztry(0).catch(function(){return{ok:false,ms:Date.now()-t0z,provider:provider,status:0,model:cfg.model};});
-}).catch(function(){return{ok:false,ms:0,provider:provider,status:0,reason:"no-config"};});
+if(provider==="doubao"||provider==="zhipu"||provider==="bailu"){
+var t0s=Date.now();
+var bases=["https://danzhao-beikao.pages.dev/api/features","https://danzhao-proxy2.pages.dev/b/api/features",
+"https://danzhao-beikao.pages.dev/api/features-c","https://danzhao-proxy2.pages.dev/c-features"];
+function ping(base){
+var c=(typeof AbortController!=="undefined")?new AbortController():null;
+var tm=setTimeout(function(){if(c)try{c.abort();}catch(e){}},8000);
+var ts=Date.now();
+return fetch(base+"/grade",{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({ping:true,provider:provider}),signal:c?c.signal:undefined})
+.then(function(r){clearTimeout(tm);return r.json().catch(function(){return{};}).then(function(d){
+return{ok:r.ok&&!!d.configured,ms:Date.now()-ts,provider:provider,status:r.status,model:d.model||"",reason:d.configured?"":"no-config"};});})
+.catch(function(){clearTimeout(tm);return{ok:false,ms:Date.now()-ts,provider:provider,status:0,model:""};});
 }
-else if(provider==="bailu")cfgP=bailuRaceConfig();
-else if(provider==="doubao"){
-var _ps=null;try{_ps=JSON.parse(localStorage.getItem("danzhao_cloud_v1")||"null");}catch(e){}
-if(!_ps||!(_ps.access_token||_ps.triOwnToken))return Promise.resolve({ok:false,ms:0,provider:provider,status:401,reason:"login-required",model:"doubao-seed-evolving"});
-var t0d=Date.now();
-if(!doubaoReserve({},1,100))return Promise.resolve({ok:false,ms:0,provider:provider,status:0,reason:"daily-limit"});
-var _dc=(typeof AbortController!=="undefined")?new AbortController():null;var _dt=setTimeout(function(){if(_dc)try{_dc.abort();}catch(e){}},10000);
-return fetch("https://danzhao-beikao.pages.dev/api/grade",{method:"POST",headers:{"Content-Type":"application/json"},signal:_dc?_dc.signal:undefined,
-body:JSON.stringify({ping:true,provider:"doubao"})}).then(function(r){clearTimeout(_dt);return r;},function(e){clearTimeout(_dt);throw e;}).then(function(r){
-return r.json().catch(function(){return{};}).then(function(d){
-return{ok:r.ok&&!!d.configured,ms:Date.now()-t0d,provider:provider,status:r.status,model:d.model||"doubao-seed-evolving",
-reason:d.configured?"":"no-config"};});
-}).catch(function(){return{ok:false,ms:Date.now()-t0d,provider:provider,status:0};});
+return Promise.all(bases.map(ping)).then(function(rs){
+var ok=rs.filter(function(r){return r.ok;}).sort(function(a,b){return a.ms-b.ms;})[0];
+if(ok){dzAiRecordPing(provider,ok.ms);return ok;}
+var r0=rs.filter(function(r){return r.status;})[0]||rs[0];
+r0.ms=Date.now()-t0s;
+if(!r0.model)r0.model=provider==="doubao"?"doubao-seed-evolving":(provider==="zhipu"?"glm-4.7-flash":"bailu-2.8-nvfp8");
+return r0;
+});
 }
-else cfgP=aiRaceConfig();
-return cfgP.then(function(cfg){
+if(!dzAiLoggedIn())return Promise.resolve({ok:false,ms:0,provider:provider,status:401,reason:"login-required"});
+return aiRaceConfig().then(function(cfg){
 if(!cfg)return{ok:false,ms:0,provider:provider,status:0,reason:"no-config"};
-if(provider==="doubao"&&!doubaoReserve(cfg,1,100))
-return{ok:false,ms:0,provider:provider,status:0,reason:"daily-limit"};
 var base=String(cfg.baseUrl||"").replace(/\/+$/,"");
 var url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
 var t0=Date.now();
@@ -5247,26 +5281,25 @@ var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
 var timer=setTimeout(function(){if(ctrl)try{ctrl.abort();}catch(e){}},15000);
 return fetch(url,{method:"POST",
 headers:{"Content-Type":"application/json",Authorization:"Bearer "+cfg.key},
-body:JSON.stringify(provider==="gongyi"?{model:cfg.model,temperature:0,max_tokens:128,thinking:{type:"disabled"},messages:[{role:"user",content:'只输出JSON:{"subs":[{"score":1,"comment":"好"}]}'}]}:{model:cfg.model,temperature:0,max_tokens:1,thinking:{type:"disabled"},
-messages:[{role:"user",content:"只回1"}]}),
+body:JSON.stringify({model:cfg.model,temperature:0,max_tokens:128,thinking:{type:"disabled"},messages:[{role:"user",content:'只输出JSON:{"subs":[{"score":1,"comment":"好"}]}'}]}),
 signal:ctrl?ctrl.signal:undefined
 }).then(function(r){
 return r.text().catch(function(){return "";}).then(function(txt){
 var badContent=false;
-if(provider==="gongyi"&&r.ok){try{var d=JSON.parse(txt);badContent=!(d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content);}catch(e){badContent=true;}}
+if(r.ok){try{var d=JSON.parse(txt);badContent=!(d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content);}catch(e){badContent=true;}}
 if(((r.status===429||r.status>=500)||badContent)&&n<1&&Date.now()-t0<12000){clearTimeout(timer);
 return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});}
 clearTimeout(timer);
 return{ok:r.ok&&!badContent,ms:Date.now()-ts,provider:provider,status:badContent?502:r.status,model:cfg.model,retries:n};});
 }).catch(function(e){if(n<1&&Date.now()-t0<12000){clearTimeout(timer);return new Promise(function(res){setTimeout(res,1000);}).then(function(){return attempt(n+1);});}
 clearTimeout(timer);return{ok:false,ms:Date.now()-t0,provider:provider,status:0,model:cfg.model};});}
-return attempt(0);
+return attempt(0).then(function(r){if(r&&r.ok)dzAiRecordPing(provider,r.ms);return r;});
 }).catch(function(){return{ok:false,ms:0,provider:provider,status:0,reason:"no-config"};});
 }
 /* 历史试卷重新打分：四路并行，标明实际用的 */
-function regradeRecord(openIds,openAnswers,provider){
+function regradeRecord(openIds,openAnswers,provider,budgetMs,pickOverride){
 var payload=gradeItemsPayload(openIds,openAnswers,provider);
-return gradeFetchPayload(payload,120000).then(function(data){
+return gradeFetchPayload(payload,Math.min(budgetMs||DZ_AI_BUDGET_MS,DZ_AI_BUDGET_MS),pickOverride).then(function(data){
 if(!data||!Array.isArray(data.grades)||data.grades.length!==openIds.length)throw new Error("bad grades");
 var grades=openIds.map(function(id,k){
 var b=BY_ID[id],ai=data.grades[k];
@@ -5288,11 +5321,16 @@ function gradeAll(exam,hooks){
 var compIdx=[];
 exam.items.forEach(function(it,i){if(it.kind==="comp")compIdx.push(i);});
 if(!compIdx.length)return;
+if(!dzAiLoggedIn()){setStatus("本地批改：AI打分需登录，登录后才能打分。现在显示本地分，分数照样算进总分。");return;}
 var entry=hooks.data&&hooks.data.exams?hooks.data.exams[hooks.data.exams.length-1]:null;
-setStatus("AI 正在批改…现在看到的是黄色「本地批改」的分数，AI 批改完会自动换成紫色「AI 批改」并修正分数。");
+var gradeStartedAt=Date.now();
+function paintGradeStatus(){setStatus("AI 正在后台打分，"+dzAiEtaText(compIdx.length,gradeStartedAt)+"。现在显示本地分，可以先离开，稍后回来查看，AI 完成会自动修正分数。");}
+paintGradeStatus();
+var gradeTick=setInterval(paintGradeStatus,1000);
 var payload=gradeItemsPayload(compIdx.map(function(i){return exam.items[i].openId;}),
 compIdx.map(function(i){return exam.answers[i];}),"bailu");
-gradeFetchPayload(payload,60000).then(function(data){
+gradeFetchPayload(payload,DZ_AI_BUDGET_MS).then(function(data){
+clearInterval(gradeTick);
 if(!data||!Array.isArray(data.grades)||data.grades.length!==compIdx.length)throw new Error("bad grades");
 compIdx.forEach(function(i,k){
 var it=exam.items[i],b=bankOf(it),ai=data.grades[k];
@@ -5320,6 +5358,7 @@ hooks.save();hooks.rerender();
 setStatus("✓ AI 批改完成（"+(data.provider==="zhipu"?"智谱":(data.provider==="gongyi"?"公益":(data.provider==="bailu"?"白鹿":(data.provider==="doubao"?"豆包":"智谱"))))+"）：综合探究分数已修正到总分里，每小题的紫色「AI 批改」框里有点评。");
 hooks.toast("AI 打分完成，总分 "+exam.result.total+" 分");
 }).catch(function(e){
+clearInterval(gradeTick);
 var m=String((e&&e.message)||"");
 setStatus("本地批改：AI 没打成（"+(/切回自动|需登录/.test(m)?m:"没网或接口忙")+"），综合探究按本地得分点打分，分数照样算进总分。");
 });
@@ -5327,7 +5366,7 @@ setStatus("本地批改：AI 没打成（"+(/切回自动|需登录/.test(m)?m:"
 
 window.__dzOpen={pickAll:pickAll,emptyAnswers:emptyAnswers,isAnswered:isAnswered,
 isPartial:isPartial,renderHTML:renderHTML,bind:bind,localGrade:localGrade,
-reviewHTML:reviewHTML,gradeAll:gradeAll,probeDirect:probeDirect,aiRaceConfig:aiRaceConfig,regradeRecord:regradeRecord,gradePayload:function(payload){return gradeFetchPayload(payload,180000)},bailuRaceConfig:bailuRaceConfig,zhipuRaceConfig:zhipuRaceConfig,bank:BANK,setBank:setBank};
+reviewHTML:reviewHTML,gradeAll:gradeAll,probeDirect:probeDirect,aiLoggedIn:dzAiLoggedIn,aiRaceConfig:aiRaceConfig,regradeRecord:regradeRecord,gradePayload:function(payload,pick){return gradeFetchPayload(payload,DZ_AI_BUDGET_MS,pick)},bailuRaceConfig:bailuRaceConfig,zhipuRaceConfig:zhipuRaceConfig,bank:BANK,setBank:setBank};
 })();
 </script>
 
@@ -6046,7 +6085,11 @@ function recordEntries(){
   out.sort(function(a,b){return (b.ts||0)-(a.ts||0);});
   return out;
 }
-var paperRecordsSavedY=0,paperRecordsDetailOpen=false;
+var paperRecordsSavedY=0,paperRecordsDetailOpen=false,paperRecordFrom="list";
+function paperRecordBack(){
+  if(paperRecordFrom==="paper"){closePaperRecordsPage();}
+  else{renderPaperRecords(true);window.scrollTo(0,0);}
+}
 function openPaperRecordsPage(){
   var page=$("paperRecordsPage");if(!page)return;
   if(page.classList.contains("hidden"))paperRecordsSavedY=window.scrollY||0;
@@ -6112,6 +6155,7 @@ function renderPaperRecords(force){
   if(sub)sub.textContent=list.length?("已做 "+list.length+" 套 · 查看分数、答案和解析"):"查看分数、答案和解析";
   if(paperRecordsDetailOpen&&!force)return;
   paperRecordsDetailOpen=false;
+  var _rt=$("paperRecordsTitle");if(_rt)_rt.textContent="做过的试卷";
   if(!list.length){
     box.innerHTML='<div class="empty">还没有做完的试卷，做完一套每日试卷后会自动记在这里。</div>';
     return;
@@ -6128,10 +6172,12 @@ function renderPaperRecords(force){
       +'</span></div><button class="btn small ghost" data-record="'+esc(e.key)+'">查看</button></div>';
   }).join("");
   box.querySelectorAll("[data-record]").forEach(function(b){
-    b.addEventListener("click",function(){showPaperRecord(b.getAttribute("data-record"));});
+    b.addEventListener("click",function(){showPaperRecord(b.getAttribute("data-record"),null,null,null,"list");});
   });
 }
-function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
+function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx,from){
+  if(from)paperRecordFrom=from;
+  if(window.__dzRecBgTimer){clearInterval(window.__dzRecBgTimer);window.__dzRecBgTimer=null;}
   var box=$("paperRecords");if(!box)return;
   openPaperRecordsPage();
   paperRecordsDetailOpen=true;
@@ -6171,8 +6217,9 @@ function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
       :dzPaperScoreCard(doneEntry.right,doneEntry.total,null,
           "这卷是旧版做的，没存你的答案，下面只能看题目和解析；以后做的都会存答案。","题");
   }
-  var html='<div class="row"><button class="btn ghost" id="paperRecBack">← 返回记录列表</button></div>'
-    +'<h3 style="margin:12px 0 4px">'+esc(title)+(date?"（"+esc(date)+"）":"")+'</h3>'
+  var _rt2=$("paperRecordsTitle");if(_rt2)_rt2.textContent=title+(date?"（"+date+"）":"");
+  var _backLabel=paperRecordFrom==="paper"?"← 返回试卷":"← 返回记录列表";
+  var html='<div class="row"><button class="btn ghost" id="paperRecBack">'+_backLabel+'</button></div>'
     +scoreCard;
   if(attempts.length>1){
     html+='<div class="chips">'+attempts.map(function(a,i){
@@ -6194,14 +6241,21 @@ function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
         &&ans.slice(0,b.subs.length).every(function(a){
           return a&&typeof a==="object"&&("t" in a||"sk" in a);});
     }));
+  var bgJob=(at&&typeof dzBgFind==="function")?dzBgFind(key,at.ts):null;
+  var bgRunning=!!(bgJob&&bgJob.status==="running");
   if(openIds.length){
-    html+='<div class="regradebox"><button type="button" class="btn small" id="paperRegradeBtn"'
-      +(canRegrade?"":" disabled")+'>AI 重新打分</button>'
-      +'<span class="note" style="margin-left:8px">'
-      +(canRegrade?"四路 AI 并行重新批改这套卷子的综合探究大题，谁先出分用谁。"
-        :"这套是旧版交的，没存答案，无法重新打分。")+'</span>'
-      +'<div class="regrade-panel hidden" id="paperRegradePanel">'
-      +'<div class="regrade-status" id="paperRegradeStatus"></div></div></div>';
+    var _aiPick="auto";try{var _v=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_v)>=0)_aiPick=_v;}catch(e){}
+    var _aiPickName={auto:"自动",doubao:"豆包",zhipu:"智谱",bailu:"白鹿",gongyi:"幻城"}[_aiPick];
+    html+='<div class="regradebox"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap"><span class="note" style="white-space:nowrap;flex:none;margin:0">打分用</span><button type="button" class="btn small" id="paperRegradeBtn" style="white-space:nowrap;flex:none"'
+      +((canRegrade&&!bgRunning)?"":" disabled")+'>'+(bgRunning?"AI 正在后台打分…":"AI 重新打分")+'</button>'
+      +'</div><div style="margin-top:10px">'+(typeof dzPickHTML==="function"?dzPickHTML("paperAiPickSel",_aiPick,bgRunning):"")+'</div><div class="note" id="paperAiPickNote" style="margin-top:8px;line-height:1.5">'
+      +(bgRunning?"正在后台打分，可以先离开，稍后回来查看结果，不用重复点。"
+        :(canRegrade?(_aiPick==="auto"?"自动：豆包、智谱、白鹿、幻城四路并行重新批改，谁先出分用谁。选择会记住。"
+          :"只用"+_aiPickName+"重新批改这套卷子的大题，失败保留原分，可切回自动。选择会记住。")
+        :"这套是旧版交的，没存答案，无法重新打分。"))+'</div>'
+      +'<div class="regrade-panel'+(bgRunning?"":" hidden")+'" id="paperRegradePanel">'
+      +'<div class="regrade-status" id="paperRegradeStatus">'
+      +(bgRunning?esc(dzBgStatusText(key,at.ts)):"")+'</div></div></div>';
   }
   if(questions.length||openIds.length){
     html+='<div class="recpick"><div class="recpick-head"><b>选题</b>'
@@ -6245,29 +6299,65 @@ function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
       +esc(SUBJ[b.subj]||"综合")+" · 综合探究</div>"
       +window.__dzOpen.reviewHTML(item,ans)+"</div>";
   });
-  html+='<div class="row"><button class="btn ghost" id="paperRecBack2">← 返回记录列表</button></div>';
+  html+='<div class="row"><button class="btn ghost" id="paperRecBack2">'+_backLabel+'</button></div>';
   box.innerHTML=html;
-  function back(){renderPaperRecords(true);window.scrollTo(0,0);}
+  function back(){paperRecordBack();}
+  if(typeof dzPickBind==="function")dzPickBind("paperAiPickSel",function(_pv){
+    var _nm={auto:"自动",doubao:"豆包",zhipu:"智谱",bailu:"白鹿",gongyi:"幻城"}[_pv]||"自动";
+    var _note=$("paperAiPickNote");
+    if(_note)_note.textContent=_pv==="auto"
+      ?"自动：豆包、智谱、白鹿、幻城四路并行重新批改，谁先出分用谁。选择会记住。"
+      :"只用"+_nm+"重新批改这套卷子的大题，失败保留原分，可切回自动。选择会记住。";
+    if(typeof toast==="function")toast("打分方式已记住："+_nm);
+  });
   $("paperRecBack").addEventListener("click",back);
   $("paperRecBack2").addEventListener("click",back);
+  if(bgRunning){
+    /* 重进记录页：续上后台任务显示（预计+已等），按钮禁用防重复点；任务若没在跑（重开软件）先续打 */
+    if(typeof dzBgRun==="function")dzBgRun(bgJob);
+    window.__dzRecBgTimer=setInterval(function(){
+      var st=$("paperRegradeStatus"),btn=$("paperRegradeBtn");
+      if(!st||!document.contains(st)){clearInterval(window.__dzRecBgTimer);window.__dzRecBgTimer=null;return;}
+      var j=(typeof dzBgFind==="function")?dzBgFind(key,at.ts):null;
+      if(btn){btn.disabled=true;btn.textContent="AI 正在后台打分…";}
+      st.textContent=dzBgStatusText(key,at.ts);
+      if(!j||j.status!=="running"){
+        clearInterval(window.__dzRecBgTimer);window.__dzRecBgTimer=null;
+        showPaperRecord(key,attemptIdx,onlyWrong);
+        var p2=$("paperRegradePanel"),s2=$("paperRegradeStatus");
+        if(p2&&s2){p2.classList.remove("hidden");s2.textContent=dzBgStatusText(key,at.ts);}
+      }
+    },1000);
+  }
   if(canRegrade&&window.__dzOpen&&window.__dzOpen.regradeRecord){
     var regradeBusy=false;
     var regradeBtn=$("paperRegradeBtn"),regradePanel=$("paperRegradePanel");
     /* 点一次「AI 重新打分」直接开始四路并行打分，不再展开选线路、不用点第二次 */
     regradeBtn.addEventListener("click",function(){
         if(regradeBusy)return;
+        var _bg=(at&&typeof dzBgFind==="function")?dzBgFind(key,at.ts):null;
+        if(_bg&&_bg.status==="running"){showPaperRecord(key,attemptIdx,onlyWrong);return;}
+        if(at&&at.ts&&typeof dzBgEnqueue==="function"&&currentUser()){
+          var _obj=(typeof at.objRight==="number")?at.objRight
+            :questions.reduce(function(n,q,i){return n+((at.answers&&at.answers[i]===q[4])?1:0);},0);
+          dzBgEnqueue(currentUser(),key,at.ts,openIds,at.openAnswers,_obj);
+          showPaperRecord(key,attemptIdx,onlyWrong);
+          return;
+        }
+        var _clickPick="auto";try{var _cv3=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_cv3)>=0)_clickPick=_cv3;}catch(e){}
         regradeBusy=true;
         regradeBtn.disabled=true;
         if(regradePanel)regradePanel.classList.remove("hidden");
         var startedAt=Date.now();
         function paintBusy(){
           var st=$("paperRegradeStatus");if(!st)return;
-          st.textContent="AI 正在重新打分（四路并行）…共 "+openIds.length
-            +" 道大题，已等 "+Math.floor((Date.now()-startedAt)/1000)+" 秒，请稍等，不要退出。";
+          st.textContent="AI 正在重新打分（"+(_clickPick==="auto"?"自动四路竞速":"只用"+({doubao:"豆包",zhipu:"智谱",bailu:"白鹿",gongyi:"幻城"}[_clickPick]||""))+"）…共 "+openIds.length
+            +" 道大题，"+(window.__dzAiEta?window.__dzAiEta.text(openIds.length,startedAt):"已等 "+Math.floor((Date.now()-startedAt)/1000)+" 秒")
+            +"，可以先离开稍后查看。";
         }
         paintBusy();
         var busyTimer=setInterval(paintBusy,1000);
-        window.__dzOpen.regradeRecord(openIds,at.openAnswers,"bailu").then(function(result){
+        window.__dzOpen.regradeRecord(openIds,at.openAnswers,"bailu",null,_clickPick).then(function(result){
           clearInterval(busyTimer);
           var newGrades=result.grades.map(function(g,i){
             var item={kind:"comp",subj:openBanks[i].subj,openId:openIds[i],score:15};
@@ -6294,7 +6384,7 @@ function showPaperRecord(key,attemptIdx,onlyWrong,jumpIdx){
           showPaperRecord(key,attemptIdx,onlyWrong);
           var panel2=$("paperRegradePanel"),status2=$("paperRegradeStatus");
           if(panel2)panel2.classList.remove("hidden");
-          var actualName=result.provider==="zhipu"?"智谱":(result.provider==="gongyi"?"公益":(result.provider==="bailu"?"白鹿":(result.provider==="doubao"?"豆包":"智谱")));
+          var actualName=result.provider==="zhipu"?"智谱":(result.provider==="gongyi"?"幻城":(result.provider==="bailu"?"白鹿":(result.provider==="doubao"?"豆包":"智谱")));
           if(status2)status2.textContent="✓ AI 重新打分完成（实际使用："+actualName+"）：综合探究 "
             +compScore+" / "+(openIds.length*15)+"分"
             +(at.max?"，总分 "+at.score+" / "+at.max+"分":"")
@@ -6399,7 +6489,7 @@ function renderPapers(note){
       b.addEventListener("click",function(){startPaper(papersData.papers[+b.getAttribute("data-paper")]);});
     });
     box.querySelectorAll("[data-record]").forEach(function(b){
-      b.addEventListener("click",function(){showPaperRecord(b.getAttribute("data-record"));});
+      b.addEventListener("click",function(){showPaperRecord(b.getAttribute("data-record"),null,null,null,"paper");});
     });
   }
   if(note!=null)$("dailyNote").textContent=note;
@@ -7015,9 +7105,9 @@ function fetchPapers(manual){
   return p;
 }
 if($("dailyRefresh"))$("dailyRefresh").addEventListener("click",function(){fetchPapers(true);});
-if($("openPaperRecords"))$("openPaperRecords").addEventListener("click",function(){openPaperRecordsPage();renderPaperRecords();window.scrollTo(0,0);});
+if($("openPaperRecords"))$("openPaperRecords").addEventListener("click",function(){paperRecordFrom="list";openPaperRecordsPage();renderPaperRecords(true);window.scrollTo(0,0);});
 if($("paperRecordsBack"))$("paperRecordsBack").addEventListener("click",function(){
-  if(paperRecordsDetailOpen){renderPaperRecords(true);window.scrollTo(0,0);}
+  if(paperRecordsDetailOpen){paperRecordBack();}
   else closePaperRecordsPage();
 });
 
@@ -7136,6 +7226,105 @@ function askSubmitPaper(){
   $("dConfirmSubmit").addEventListener("click",finishPaper);
   fb.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
+
+/* ===== AI 后台打分队列：交卷先本地分，任务存本地，可离开/重开续打 ===== */
+var DZ_BG_KEY="dz_bg_grade_v1",dzBgRunning={};
+function dzBgLoad(){var v=load(DZ_BG_KEY,[]);return Array.isArray(v)?v:[];}
+function dzBgSave(v){save(DZ_BG_KEY,v.slice(-5));}
+function dzBgFind(key,recTs){var f=null;dzBgLoad().forEach(function(j){if(j.key===key&&j.recTs===recTs)f=j;});return f;}
+function dzBgStatusText(key,recTs){
+  var j=dzBgFind(key,recTs);
+  if(!j)return currentUser()?"":"AI打分需登录，登录后才能打分。现在显示本地分。";
+  if(j.status==="login-required")return "AI打分需登录，登录后才能打分。现在显示本地分。";
+  if(j.status==="done")return "✓ AI 打分完成（"+(j.providerName||"AI")+"），总分已修正。";
+  if(j.status==="failed")return "AI 打分没成功，已保留本地分。可在试卷记录里点「AI 重新打分」。";
+  var n=(j.openIds&&j.openIds.length)||6;
+  var eta=window.__dzAiEta?window.__dzAiEta.text(n,j.startedAt)
+    :"已等 "+Math.max(0,Math.floor((Date.now()-j.startedAt)/1000))+" 秒";
+  var _pn={auto:"自动（四路竞速）",doubao:"只用豆包",zhipu:"只用智谱",bailu:"只用白鹿",gongyi:"只用幻城"}[j.pick||"auto"]||"自动（四路竞速）";
+  return "AI 正在后台打分（"+_pn+"），"+eta+"。现在显示本地分，可以先离开，稍后回来查看结果。";
+}
+function dzBgApply(job,result){
+  var comp=result.grades.reduce(function(a,g){return a+g.score;},0);
+  var total=job.objRight*3+comp;
+  if(job.me&&recordsData[job.me]&&recordsData[job.me][job.key]){
+    var rec=recordsData[job.me][job.key],at=null;
+    (rec.attempts||[]).forEach(function(a){if(a.ts===job.recTs)at=a;});
+    if(at){
+      at.grades=result.grades.map(function(g,i){
+        var old=at.grades&&at.grades[i];
+        g.subs=g.subs.map(function(sg,j){var src=(old&&old.subs&&old.subs[j])||{};
+          return{score:sg.score,points:sg.points,hit:src.hit||[],miss:src.miss||[],empty:!!src.empty,comment:sg.comment};});
+        return g;});
+      at.compScore=comp;at.score=total;at.updatedAt=Date.now();saveRecords();
+    }
+    if(doneData[job.me]&&doneData[job.me][job.key]){doneData[job.me][job.key].right=total;save(DONE_KEY,doneData);}
+  }
+  if(cur&&cur.finished&&cur._recTs===job.recTs&&paperKey(cur.paper)===job.key){
+    cur.openItems.forEach(function(it,i){if(result.grades[i])it._grade=result.grades[i];});
+    if(window.__dzPaperRerender)window.__dzPaperRerender();
+  }
+  renderPapers();
+  if(typeof scheduleSync==="function")try{scheduleSync();}catch(e){}
+  return total;
+}
+function dzBgRun(job){
+  if(!job||dzBgRunning[job.id]||job.status==="done"||job.status==="failed"||job.status==="login-required")return;
+  /* 仅登录用户打分：游客任务、或当前账号与任务账号不一致时不打，标需登录保留本地分 */
+  if(!currentUser()||job.me!==currentUser()){
+    var _js=dzBgLoad();_js.forEach(function(j){if(j.id===job.id){j.status="login-required";j.doneAt=Date.now();}});dzBgSave(_js);
+    var _el=$("dzGradeStatus3");if(_el)_el.textContent=dzBgStatusText(job.key,job.recTs);
+    return;
+  }
+  if(!job.pick){var _lp="auto";try{var _lv=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_lv)>=0)_lp=_lv;}catch(e){}job.pick=_lp;var _pjs=dzBgLoad();_pjs.forEach(function(j){if(j.id===job.id)j.pick=_lp;});dzBgSave(_pjs);}
+  dzBgRunning[job.id]=true;
+  /* 总预算10分钟从任务开始算：重试轮次与间隔都算进去，超了停并保留本地分。
+     关掉重开续打时若已超过10分钟（人离开了），从现在重新计时一轮。 */
+  var BUDGET=(window.__dzAiEta&&window.__dzAiEta.budgetMs)||600000;
+  if(!job.startedAt||Date.now()-job.startedAt>BUDGET){
+    job.startedAt=Date.now();
+    var _jobs=dzBgLoad();_jobs.forEach(function(j){if(j.id===job.id)j.startedAt=job.startedAt;});dzBgSave(_jobs);
+  }
+  var deadline=job.startedAt+BUDGET;
+  var delays=[0,20000,45000];
+  function failJob(){
+    delete dzBgRunning[job.id];
+    var jobs=dzBgLoad();jobs.forEach(function(j){if(j.id===job.id){j.status="failed";j.doneAt=Date.now();}});dzBgSave(jobs);
+    var el=$("dzGradeStatus3");if(el)el.textContent=dzBgStatusText(job.key,job.recTs);
+  }
+  function round(n){
+    var remain=deadline-Date.now();
+    if(remain<15000){failJob();return;}
+    var wait=Math.min(delays[n]||0,Math.max(0,remain-15000));
+    return new Promise(function(res){setTimeout(res,wait);}).then(function(){
+      var left=deadline-Date.now();
+      if(left<5000)throw new Error("AI打分超时");
+      return window.__dzOpen.regradeRecord(job.openIds,job.openAnswers,"bailu",left,job.pick||"auto");
+    }).then(function(result){
+      delete dzBgRunning[job.id];
+      var names={zhipu:"智谱",gongyi:"幻城",bailu:"白鹿",doubao:"豆包"};
+      var jobs=dzBgLoad();jobs.forEach(function(j){if(j.id===job.id){j.status="done";j.providerName=names[result.provider]||result.provider||"AI";j.doneAt=Date.now();}});
+      dzBgSave(jobs);
+      var total=dzBgApply(job,result);
+      if(typeof toast==="function")toast("AI 打分完成，总分 "+total+" 分");
+      var el=$("dzGradeStatus3");if(el)el.textContent=dzBgStatusText(job.key,job.recTs);
+    }).catch(function(e){
+      if(n<2&&deadline-Date.now()>30000)return round(n+1);
+      failJob();
+    });
+  }
+  round(0);
+}
+function dzBgEnqueue(me,key,recTs,openIds,openAnswers,objRight){
+  /* 入队时快照当时选的 AI：这一轮就按它打，中途改选只影响下一轮 */
+  var _pick="auto";try{var _pv=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_pv)>=0)_pick=_pv;}catch(e){}
+  var job={id:key+"|"+recTs,me:me||null,key:key,recTs:recTs,openIds:openIds.slice(),pick:_pick,
+    openAnswers:cloneJSON(openAnswers)||[],objRight:objRight,startedAt:Date.now(),status:"running"};
+  var jobs=dzBgLoad().filter(function(j){return j.id!==job.id;});jobs.push(job);dzBgSave(jobs);
+  dzBgRun(job);return job;
+}
+function dzBgResume(){dzBgLoad().forEach(function(j){if(j.status==="running")dzBgRun(j);});}
+setTimeout(dzBgResume,3000);
 function finishPaper(){
   if(!cur||cur.finished)return;cur.finished=true;dzDailyDraftClear();
   var total=paperTotalItems(),objTotal=cur.paper.questions.length,me=localDoneUser(),realMe=currentUser(),keys=["A","B","C","D","E","F"];
@@ -7192,7 +7381,7 @@ function finishPaper(){
           "正确率 "+Math.round(objRight/total*100)+"%","题");
     var d=$("dDone");d.classList.remove("hidden");
     d.innerHTML='<div class="empty" style="padding:14px 6px"><b style="font-size:20px;color:var(--ink)">本卷完成 🎉</b>'+head
-      +'<div id="dzGradeStatus3" class="note"></div><br>'+(realMe?"成绩已计入排行榜（最多30秒后上报）。":"成绩已存在这台设备，登录后会合并并计入排行榜。")+"</div>"
+      +'<div id="dzGradeStatus3" class="note">'+esc(dzBgStatusText(paperKey(cur.paper),cur._recTs||0))+'</div><br>'+(realMe?"成绩已计入排行榜（最多30秒后上报）。":"成绩已存在这台设备，登录后会合并并计入排行榜。")+"</div>"
       +'<div class="row"><button class="btn ghost" id="dAgain">再做一次</button><button class="btn" id="dBack">返回</button></div>'
       +"<h3>逐题解析</h3>"+review
       +'<div class="row"><button class="btn ghost" id="dAgain2">再做一次</button><button class="btn" id="dBack2">返回</button></div>';
@@ -7202,15 +7391,22 @@ function finishPaper(){
     $("dBack2").addEventListener("click",quitPaper);
     renderPapers();
   }
+  window.__dzPaperRerender=function(){if(cur&&cur.finished)renderResult();};
+  if(isWhole&&window.__dzOpen&&realMe){
+    if(!cur._recTs)cur._recTs=Date.now();
+    dzBgEnqueue(me,paperKey(cur.paper),cur._recTs,
+      cur.openItems.map(function(it){return it.openId;}),cur.openAnswers,objRight);
+  }
   renderResult();
   window.scrollTo(0,0);
-  if(isWhole&&window.__dzOpen){
-    var fake={items:cur.openItems,answers:cur.openAnswers,
-      result:{total:score300,subj:{},type:{single:0,judge:0,comp:compScore}}};
-    cur.openItems.forEach(function(it){fake.result.subj[it.subj]=(fake.result.subj[it.subj]||0)+(it._grade?it._grade.score:0);});
-    window.__dzOpen.gradeAll(fake,{save:function(){},rerender:renderResult,
-      toast:function(m){if(typeof toast==="function")toast(m);},data:{exams:[]}});
-  }
+  var bgTimer=setInterval(function(){
+    var el=$("dzGradeStatus3");
+    if(!el||!cur||!cur.finished){clearInterval(bgTimer);return;}
+    var t=dzBgStatusText(paperKey(cur.paper),cur._recTs||0);
+    if(t)el.textContent=t;
+    var j=dzBgFind(paperKey(cur.paper),cur._recTs||0);
+    if(!j||j.status!=="running")clearInterval(bgTimer);
+  },1000);
 }
 function askQuitPaper(){
   /* 每日试卷返回/系统返回：已答题先确认，与整卷放弃一致，不直接丢进度 */
@@ -7244,9 +7440,9 @@ if($("dQuit"))$("dQuit").addEventListener("click",askQuitPaper);
 
 
 /* ---------- 云端账号同步 / 同步云端题库 / 软件更新（0.5.1） ---------- */
-var APP_VERSION="0.6.25";window.__dzAppVersion=APP_VERSION;
+var APP_VERSION="0.6.26";window.__dzAppVersion=APP_VERSION;
 /* versionCode 必须与 AndroidManifest 同步；优先读原生包信息，杜绝发版漏改写死值导致同版本反复弹更新 */
-var APP_VERSION_CODE=82;
+var APP_VERSION_CODE=95;
 try{if(window.DanZhaoNative&&DanZhaoNative.getVersionCode){var _nativeVc=parseInt(DanZhaoNative.getVersionCode(),10);if(_nativeVc>0)APP_VERSION_CODE=_nativeVc;}}catch(e){}
 window.__dzAppVersionCode=APP_VERSION_CODE;
 /* 检查更新多地址轮询（0.5.9）：以前只查 raw 一个地址，它被 CDN/WebView 缓存住时，
@@ -10406,10 +10602,14 @@ function triStatsListMerge(aData){
     });
   });
 }
-/* AI 豆包顺序故障转移：B features -> C features -> A grade-answer -> 旧 /api/grade，
-   同 eventId，顺序尝试不并行（防双扣额度）。 */
-function triGradeDoubao(items,sess,timeoutMs,outerSignal){
-  var eventId=triEventId(),deadline=Date.now()+Math.max(35000,timeoutMs||35000);
+/* AI 服务器打分顺序故障转移：B features -> C features -> A grade-answer -> 旧 /api/grade，
+   provider=doubao/zhipu/bailu（默认 doubao），同 eventId，顺序尝试不并行（防双扣额度）。
+   仅登录用户：无令牌直接拒绝不发请求（服务端同样 401 关游客）；A/旧线路需 A 令牌，无则跳过。 */
+function triGradeDoubao(items,sess,timeoutMs,outerSignal,provider){
+if(!triTokens(sess).length)return Promise.reject(new Error("AI打分需登录，登录后才能打分"));
+  provider=["doubao","zhipu","bailu"].indexOf(provider)>=0?provider:"doubao";
+  var totalMs=Math.min(600000,Math.max(35000,timeoutMs||35000));
+  var eventId=triEventId(),deadline=Date.now()+totalMs;
   function valid(data){
     return data&&Array.isArray(data.grades)&&data.grades.length===items.length
       &&data.grades.every(function(g,i){
@@ -10450,39 +10650,43 @@ function triGradeDoubao(items,sess,timeoutMs,outerSignal){
   }
   return triProbeHealth("feat",false).then(function(health){
     var chain=Promise.reject(new Error("grade-start"));
-    if(health.B&&health.B.ok)triEntryOrder(FEAT_B_BASES).forEach(function(e,ei){
+    /* B/C 健康探测都说不行时仍各试一遍 grade 入口：探测可能过期/被挡，不能直接判死 */
+    var bothDown=!(health.B&&health.B.ok)&&!(health.C&&health.C.ok);
+    if((health.B&&health.B.ok)||bothDown)triEntryOrder(FEAT_B_BASES).forEach(function(e,ei){
       chain=chain.catch(function(){
         if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
-        /* 整卷6组服务端2并发,首入口给足18秒,8秒封顶会误杀再切同台入口重复打 */
-        return attempt(e.base+"/grade",ei===0?18000:8000,true).then(function(d){
+        /* 整卷6组服务端2并发:首入口给本轮预算55%等它打完,短封顶会误杀再切同台入口重复打;
+           其余入口15%,顺序链总时长由deadline封顶,不超本轮预算 */
+        return attempt(e.base+"/grade",ei===0?totalMs*0.55:totalMs*0.15,true,{provider:provider}).then(function(d){
           triEntryRemember(FEAT_B_BASES,e.idx);return d;
         });
       });
     });
-    if(health.C&&health.C.ok)triEntryOrder(FEAT_C_BASES).forEach(function(e,ei){
+    if((health.C&&health.C.ok)||bothDown)triEntryOrder(FEAT_C_BASES).forEach(function(e,ei){
       chain=chain.catch(function(){
         if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
-        return attempt(e.base+"/grade",ei===0?15000:8000,true).then(function(d){
+        return attempt(e.base+"/grade",ei===0?totalMs*0.55:totalMs*0.15,true,{provider:provider}).then(function(d){
           triEntryRemember(FEAT_C_BASES,e.idx);return d;
         });
       });
     });
     /* A 台 grade-answer（Supabase Edge Function）：2026-12-24 线上实测无豆包，
-       provider=doubao 会被忽略，实际智谱主打分、含草图走白鹿、失败互回退；
+       provider 会被忽略，实际智谱主打分、含草图走白鹿、失败互回退；
        故 A 段不传 provider 用服务端默认，响应 provider/model 为准（调用方按实际标注）。
        只认 A 令牌：triOnly 会话的 access_token 是 B/C 自有令牌，拿去 A 必 401，直接跳过。
        A 函数不认 eventId 去重（带上无害）；预留 4 秒给旧线路兜底，不把 deadline 吃光。 */
     var aSess=sess||triStoredSession();
-    if(aSess&&!aSess.triOnly&&aSess.access_token)chain=chain.catch(function(){
+    /* A 台实际只有智谱/白鹿：选豆包时不走 A，免得白鹿分冒充豆包；选智谱/白鹿可走，返回对不上会被上层拒收 */
+    if(provider!=="doubao"&&aSess&&!aSess.triOnly&&aSess.access_token)chain=chain.catch(function(){
       if(outerSignal&&outerSignal.aborted)throw new Error("aborted");
-      return attempt(SB+"/functions/v1/grade-answer",12000,true,
-        {provider:null,token:aSess.access_token,apikey:true,reserveMs:6000});
+      return attempt(SB+"/functions/v1/grade-answer",totalMs*0.3,true,
+        {provider:null,token:aSess.access_token,apikey:true,reserveMs:totalMs*0.1});
     });
     return chain.catch(function(e){
       if(outerSignal&&outerSignal.aborted)throw e;
       /* 旧 /api/grade 只认A台令牌,B/C自有令牌必401:有A令牌才试,没有直接抛原错不浪费时间 */
       if(aSess&&!aSess.triOnly&&aSess.access_token)
-        return attempt("https://danzhao-beikao.pages.dev/api/grade",15000,true,{token:aSess.access_token});
+        return attempt("https://danzhao-beikao.pages.dev/api/grade",totalMs*0.2,true,{token:aSess.access_token,provider:provider});
       throw e;
     });
   });
@@ -10668,7 +10872,7 @@ function probeTriServers(){
 }
 if($("srvProbeBtn"))$("srvProbeBtn").addEventListener("click",function(){probeTriServers();try{triFlushQueue(true).then(function(){renderTriServers();});}catch(e){}});
 try{localStorage.removeItem("dz_zhipu_key");localStorage.removeItem("dz_zhipu_provider");localStorage.removeItem("dz_zhipu_model");}catch(e){}
-if($("aiPickSel")){try{$("aiPickSel").value=dzAiPick();}catch(e){}$("aiPickSel").addEventListener("change",function(){try{localStorage.setItem("dz_ai_pick",this.value);}catch(e){}});}
+if($("aiPickChips")){$("aiPickChips").innerHTML=dzPickHTML("aiPickSel",dzAiPick(),false);dzPickBind("aiPickSel",function(v){if(typeof toast==="function")toast("打分方式已记住："+({auto:"自动",doubao:"豆包",zhipu:"智谱",bailu:"白鹿",gongyi:"幻城"}[v]||"自动"));});}
 if($("aiSpeedToggle"))$("aiSpeedToggle").addEventListener("click",function(){toggleEditor("aiSpeedEditor","aiSpeedToggle");});
 if($("aiSpeedBtn"))$("aiSpeedBtn").addEventListener("click",function(){
   var btn=$("aiSpeedBtn");btn.disabled=true;btn.textContent="测速中…";
@@ -12241,7 +12445,7 @@ function saveFeedbackPending(item){
 async function sendFeedbackToA(item,body,s){
  if(item.a_done)return true;
  if(!cloud()||!cloud().sbFetch||!cloud().sbHeaders)return false;
- var row={client_id:item.client_id,category:item.category||"",content:item.content,
+ var row={client_id:item.client_id,category:item.category||"",content:(item.content+(item.images&&item.images.length?" [附图"+item.images.length+"张，见B/C后台]":"")).slice(0,2000),
   contact:item.contact||"",username:body.username||""};
  function post(useUserToken){
   /* 不能用 on_conflict+ignore-duplicates：feedback_replicas 只给 insert 权限、
@@ -12265,7 +12469,7 @@ async function sendFeedbackToA(item,body,s){
 async function sendFeedback(item){
  var s=sess(),info=null;try{info=JSON.parse(localStorage.getItem(IPINFO_KEY)||"null");}catch(e){}
  var body={client_id:item.client_id,visitor_id:visitorId(),
-  category:item.category,content:item.content,contact:item.contact||"",
+  category:item.category,content:item.content,images:item.images||[],contact:item.contact||"",
   username:(s&&s.username)||"",display_name:(s&&(s.displayName||s.username))||"",
   platform:(/DanZhaoApp/.test(navigator.userAgent||"")?"app":"web"),
   app_version:(cloud()&&cloud().version)||"",region:(info&&info.region)||""};
@@ -12273,7 +12477,7 @@ async function sendFeedback(item){
  var headers={"Content-Type":"application/json"};
  if(s&&s.username&&s.access_token)headers.Authorization="Bearer "+s.access_token;
  var ctrl=null,timer=null;
- try{if(window.AbortController){ctrl=new AbortController();timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},10000);}}catch(e){}
+ try{if(window.AbortController){ctrl=new AbortController();timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},(item.images&&item.images.length)?30000:10000);}}catch(e){}
  try{
   var r=null,data=null,oldErr=null;
   try{
@@ -12309,19 +12513,68 @@ async function retryPendingFeedback(){
   }
  }finally{feedbackSending=false;}
 }
+var feedbackImages=[];
+function feedbackImgRender(){
+ var box=document.getElementById("feedbackImgList");if(!box)return;
+ box.innerHTML=feedbackImages.map(function(src,i){
+  return '<span style="position:relative;display:inline-block"><img src="'+src+'" alt="反馈图片'+(i+1)+'" style="width:76px;height:76px;object-fit:cover;border-radius:10px;display:block">'
+   +'<button type="button" data-fb-img-del="'+i+'" aria-label="删除图片" style="position:absolute;top:-7px;right:-7px;width:24px;height:24px;min-height:24px;border-radius:50%;border:0;background:#e5484d;color:#fff;font-size:15px;line-height:1;padding:0">×</button></span>';
+ }).join("");
+ box.querySelectorAll("[data-fb-img-del]").forEach(function(b){b.addEventListener("click",function(){
+  feedbackImages.splice(Number(b.getAttribute("data-fb-img-del")),1);feedbackImgRender();});});
+}
+function feedbackCompress(file){
+ return new Promise(function(resolve,reject){
+  var url=URL.createObjectURL(file),img=new Image();
+  img.onload=function(){
+   try{
+    var scale=Math.min(1,1280/Math.max(img.naturalWidth,img.naturalHeight));
+    var out="";
+    for(var i=0;i<6;i++){
+     var w=Math.max(1,Math.round(img.naturalWidth*scale)),h=Math.max(1,Math.round(img.naturalHeight*scale));
+     var c=document.createElement("canvas");c.width=w;c.height=h;
+     c.getContext("2d").drawImage(img,0,0,w,h);
+     out=c.toDataURL("image/jpeg",0.82-i*0.09);
+     if(out.length<=180000)break;
+     scale*=0.72;
+    }
+    URL.revokeObjectURL(url);
+    if(out.length>200000)reject(new Error("too-big"));else resolve(out);
+   }catch(e){URL.revokeObjectURL(url);reject(e);}
+  };
+  img.onerror=function(){URL.revokeObjectURL(url);reject(new Error("bad-image"));};
+  img.src=url;
+ });
+}
 function bindFeedback(){
  var btn=document.getElementById("feedbackSubmit");if(!btn||btn.dataset.bound)return;btn.dataset.bound="1";
+ var imgBtn=document.getElementById("feedbackImgBtn"),imgInput=document.getElementById("feedbackImgInput");
+ if(imgBtn&&imgInput){
+  imgBtn.addEventListener("click",function(){
+   if(feedbackImages.length>=3){fbToast("最多添加3张图片");return;}
+   imgInput.click();
+  });
+  imgInput.addEventListener("change",async function(){
+   var files=Array.prototype.slice.call(imgInput.files||[]);imgInput.value="";
+   for(var i=0;i<files.length&&feedbackImages.length<3;i++){
+    if(!/^image\//.test(files[i].type||"")){fbToast("只能添加图片");continue;}
+    try{feedbackImages.push(await feedbackCompress(files[i]));feedbackImgRender();}
+    catch(e){fbToast("这张图片处理失败，换一张试试");}
+   }
+   if(files.length&&feedbackImages.length>=3)fbToast("已添加3张图片");
+  });
+ }
  btn.addEventListener("click",async function(){
   var typeEl=document.getElementById("feedbackType"),contentEl=document.getElementById("feedbackContent"),contactEl=document.getElementById("feedbackContact");
   var content=String(contentEl&&contentEl.value||"").trim();
   if(content.length<2){fbToast("请先写一下问题");if(contentEl)contentEl.focus();return;}
   if(feedbackSending)return;
-  var item={client_id:feedbackClientId(),category:String(typeEl&&typeEl.value||"问题"),content:content.slice(0,1000),contact:String(contactEl&&contactEl.value||"").trim().slice(0,50)};
+  var item={client_id:feedbackClientId(),category:String(typeEl&&typeEl.value||"问题"),content:content.slice(0,1000),contact:String(contactEl&&contactEl.value||"").trim().slice(0,50),images:feedbackImages.slice(0,3)};
   feedbackSending=true;btn.disabled=true;btn.textContent="正在提交…";
   try{
    await sendFeedback(item);
    saveFeedbackPending(item);
-   if(contentEl)contentEl.value="";if(contactEl)contactEl.value="";
+   if(contentEl)contentEl.value="";if(contactEl)contactEl.value="";feedbackImages=[];feedbackImgRender();
    fbToast(item.backend_done?"反馈已提交，后台已收到 ✅":"反馈已提交，谢谢 ✅");
   }catch(e){
    saveFeedbackPending(item);
@@ -12470,7 +12723,9 @@ async function loadIpList(force){
   var fbHtml='<h3>用户反馈（'+feedback.length+'）</h3>'+(feedback.length?feedback.map(function(f){
       return '<div class="dz-ip-card"><b>'+esc(f.category||"问题")+'</b> <span class="dz-ip-meta">'
        +esc(f.display_name||f.username||"游客")+(f.contact?" · 联系方式 "+esc(f.contact):"")
-       +" · "+esc(fmtTime(f.created_at||f.updated_at))+'</span><br>'+esc(f.content||"")+'</div>';
+       +" · "+esc(fmtTime(f.created_at||f.updated_at))+'</span><br>'+esc(f.content||"")
+       +((f.images&&f.images.length)?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+f.images.filter(function(x){return /^data:image\//.test(String(x));}).map(function(src){return '<img src="'+src+'" alt="反馈图片" style="max-width:180px;max-height:180px;border-radius:10px;object-fit:cover">';}).join("")+'</div>':"")
+       +'</div>';
     }).join(""):'<p class="muted">还没有反馈。</p>');
   if(!rows.length&&!guests.length){box.innerHTML='<h3>访问 IP 与设备（仅你可见）</h3>'+ownCardHtml()+'<p class="muted">当前在线 '+(online?online.total:0)+' 人。还没有访问记录。</p>'+fbHtml;fillOwnIp();return;}
   var regions=Object.create(null);
@@ -13969,9 +14224,11 @@ function paint(){
   if(graded){
     var ai=state.ai[state.pos];if(ai&&ai.gid!==g.id)ai=null;
     html+='<div class="feedback show ok dz-total-score-big">本地得分 <b class="'+scoreCls(state.scores[state.pos],15)+'">'+(Math.round(state.scores[state.pos]*10)/10)+'</b> / 15 分'+(ai&&ai.score!=null?' · AI得分 <b class="'+scoreCls(ai.score,15)+'">'+ai.score+'</b> / 15 分（'+esc(ai.providerName||"")+'）':'')+'</div>';
+    var _cp="auto";try{var _cv=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_cv)>=0)_cp=_cv;}catch(e){}
     html+='<div class="dz-comp-sub"><div class="qtext">AI打分</div>'
-      +'<button type="button" class="btn" data-comp-ai="bailu" style="display:block;width:100%;min-width:0;box-sizing:border-box;white-space:normal;margin-top:10px"'+(state.aiBusy?' disabled':'')+'>AI打分<br><small data-comp-lat="bailu">'+esc((state.lat&&state.lat.bailu)||"智谱 / 白鹿 / 公益 / 豆包谁快用谁")+'</small></button>'
-      +'<div class="note" data-comp-ai-status style="margin-top:10px">'+esc(ai?ai.status:"智谱、白鹿、公益、豆包同时打分，谁先出分显示谁，分数和点评在每小问参考答案下方。")+'</div>'
+      +'<div class="note" style="margin-top:10px;margin-bottom:8px">打分用</div>'+dzPickHTML("compAiPickSel",_cp,state.aiBusy)
+      +'<button type="button" class="btn" data-comp-ai="bailu" style="display:block;width:100%;min-width:0;box-sizing:border-box;white-space:normal;margin-top:10px"'+(state.aiBusy?' disabled':'')+'>AI打分<br><small data-comp-lat="bailu">'+esc((state.lat&&state.lat.bailu)||"自动：豆包 / 智谱 / 白鹿 / 幻城谁快用谁")+'</small></button>'
+      +'<div class="note" data-comp-ai-status style="margin-top:10px">'+esc(ai?ai.status:"选自动是四路同时打分谁先出分用谁；选一家只用那家。选择会记住，分数和点评在每小问参考答案下方。")+'</div>'
       +'</div>';
   }
   $("compBody").innerHTML=html;
@@ -14048,6 +14305,10 @@ function paint(){
   $("compBody").querySelectorAll("[data-comp-ai]").forEach(function(btn){
     btn.addEventListener("click",function(){aiGrade(btn.getAttribute("data-comp-ai"));});
   });
+  dzPickBind("compAiPickSel",function(_cv2){
+    var _nm2={auto:"自动",doubao:"豆包",zhipu:"智谱",bailu:"白鹿",gongyi:"幻城"}[_cv2]||"自动";
+    if(typeof toast==="function")toast("打分方式已记住："+_nm2);
+  });
   if(graded&&window.__dzOpen&&window.__dzOpen.probeDirect){
     if(!state.lat)state.lat={};
     ["bailu"].forEach(function(pr){
@@ -14078,13 +14339,14 @@ function aiGrade(provider){
     var ref=String(it.q[3][it.q[4]]||"");
     return{q:subStem(it.q),points:per,reference:ref,rubric:ref.split("；").map(function(x){return x+"（得分点）"}),answer:ans[j]||"",sketch:(state.sketches&&state.sketches[pos][j])||""};
   })}]};
-  window.__dzOpen.gradePayload(payload).then(function(data){
+  var _compPick="auto";try{var _cv4=localStorage.getItem("dz_ai_pick");if(["doubao","zhipu","bailu","gongyi"].indexOf(_cv4)>=0)_compPick=_cv4;}catch(e){}
+  window.__dzOpen.gradePayload(payload,_compPick).then(function(data){
     if(state!==curState)return; /* 已切换/新开一组，旧AI结果丢弃，不串到新题 */
     var ai=data&&data.grades&&data.grades[0];
     if(!ai||!Array.isArray(ai.subs)||ai.subs.length!==g.items.length)throw new Error("bad");
     var subs=g.items.map(function(it,j){var sc=Number(ai.subs[j].score);if(!isFinite(sc))sc=0;return{score:Math.max(0,Math.min(per,Math.round(sc*2)/2)),points:per,comment:String(ai.subs[j].comment||"")};});
     var score=Math.round(subs.reduce(function(a,x){return a+x.score},0)*10)/10;
-    var actual=(ai.provider||data.provider||provider)==="zhipu"?"智谱":((ai.provider||data.provider||provider)==="gongyi"?"公益":((ai.provider||data.provider||provider)==="bailu"?"白鹿":((ai.provider||data.provider||provider)==="doubao"?"豆包":"智谱")));
+    var actual=(ai.provider||data.provider||provider)==="zhipu"?"智谱":((ai.provider||data.provider||provider)==="gongyi"?"幻城":((ai.provider||data.provider||provider)==="bailu"?"白鹿":((ai.provider||data.provider||provider)==="doubao"?"豆包":"智谱")));
     clearInterval(tick);
     state.ai[pos]={gid:g.id,score:score,subs:subs,providerName:actual,status:"✓ AI打分完成（实际使用："+actual+"，用时 "+Math.round((Date.now()-t0)/1000)+" 秒）："+score+" / 15 分"};
     state.aiBusy=false;if(state&&state.pos===pos){paint();var first=document.querySelector('[data-comp-ai-result="0"]');if(first&&first.scrollIntoView)first.scrollIntoView({behavior:"smooth",block:"center"});}
@@ -15291,5 +15553,59 @@ if(qp&&window.MutationObserver)new MutationObserver(schedDiff).observe(qp,{child
 var qtEl=document.getElementById("qText");
 if(qtEl&&window.MutationObserver)new MutationObserver(schedDiff).observe(qtEl,{childList:true,characterData:true,subtree:true});
 paintDiff();})();</script>
+<style id="dzBackTopStyle">
+/* 试卷答完选题看题：右下悬浮回顶部（避开底部导航，滚下去才出现） */
+#dzBackTop{position:fixed;right:16px;bottom:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));z-index:40;width:56px;height:56px;min-height:56px;border:0;border-radius:50%;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;background:var(--ios-blue,#007aff);color:#fff;font-size:11px;font-weight:700;line-height:1.15;box-shadow:0 6px 18px rgba(0,60,140,.35);opacity:0;visibility:hidden;transform:translateY(10px);transition:opacity .18s,transform .18s,visibility .18s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#dzBackTop .dzbt-arrow{font-size:19px;line-height:1;font-weight:800}
+#dzBackTop.show{opacity:1;visibility:visible;transform:none}
+#dzBackTop:active{transform:scale(.93);opacity:.88}
+@media(prefers-reduced-motion:reduce){#dzBackTop{transition:none}}
+</style>
+<script id="dzBackTopScript">(function(){
+"use strict";
+if(document.getElementById("dzBackTop"))return;
+var btn=document.createElement("button");
+btn.type="button";btn.id="dzBackTop";
+btn.setAttribute("aria-label","回到最顶端");btn.title="回到最顶端";
+btn.innerHTML='<span class="dzbt-arrow" aria-hidden="true">↑</span><span>顶部</span>';
+document.body.appendChild(btn);
+function visible(el){return !!(el&&el.getClientRects&&el.getClientRects().length);}
+function inPaperReview(){
+  /* 做过的试卷详情（有选题圆圈）/ 每日试卷交卷逐题解析 / 整卷模拟成绩逐题讲解 */
+  var rec=document.getElementById("paperRecords");
+  if(visible(document.getElementById("paperRecordsPage"))&&rec&&rec.querySelector(".recpick"))return true;
+  var done=document.getElementById("dDone");
+  if(visible(document.getElementById("dailyPlay"))&&visible(done)&&done.querySelector(".reviewitem"))return true;
+  var res=document.getElementById("examResult");
+  if(visible(res)&&res.querySelector(".reviewitem"))return true;
+  return false;
+}
+var ticking=false;
+function paint(){
+  ticking=false;
+  var y=window.pageYOffset||document.documentElement.scrollTop||0;
+  btn.classList.toggle("show",y>600&&inPaperReview());
+}
+function sched(){if(!ticking){ticking=true;requestAnimationFrame(paint);}}
+window.addEventListener("scroll",sched,{passive:true});
+window.addEventListener("resize",sched);
+document.addEventListener("click",sched,true);
+btn.addEventListener("click",function(){
+  if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  /* 长列表平滑滚动在安卓 WebView 会卡，即时回顶最稳 */
+  window.scrollTo(0,0);
+  requestAnimationFrame(function(){window.scrollTo(0,0);paint();});
+});
+paint();
+})();</script>
+<style id="dzPickStyle">
+/* AI打分自定义选择器：胶囊按钮，不用系统下拉 */
+.dz-pick{display:flex;gap:6px;flex-wrap:nowrap}
+.dz-pick-btn{flex:1;min-width:0;min-height:42px;padding:8px 2px;border-radius:99px;border:1.5px solid var(--line);background:var(--card2,var(--card));color:var(--muted);font-size:14.5px;font-weight:600;white-space:nowrap;cursor:pointer;transition:transform .12s,background .15s,color .15s,border-color .15s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.dz-pick-btn.on{background:linear-gradient(135deg,#0aa5ff,#007aff);border-color:transparent;color:#fff;font-weight:800;box-shadow:0 4px 14px rgba(0,122,255,.38)}
+.dz-pick-btn:active{transform:scale(.95)}
+.dz-pick-btn:disabled{opacity:.45;cursor:default;transform:none}
+@media(max-width:380px){.dz-pick-btn{font-size:13.5px;gap:4px}.dz-pick{gap:4px}}
+</style>
 </body>
 </html>
