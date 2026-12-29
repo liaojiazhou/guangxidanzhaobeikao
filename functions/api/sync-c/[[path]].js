@@ -26,6 +26,8 @@ export async function onRequest(context) {
   if (ct) headers.set("Content-Type", ct);
   const rs = request.headers.get("x-replicate-secret"); // 互备 admin 接口经代理也要能带密钥
   if (rs) headers.set("X-Replicate-Secret", rs);
+  const cip = request.headers.get("cf-connecting-ip"); // 真实 IP 供 C 台账号+IP 限流（覆写客户端自带值）
+  if (cip) headers.set("x-danzhao-client-ip", cip);
 
   const init = { method: request.method, headers, redirect: "manual" };
   if (request.method !== "GET" && request.method !== "HEAD") {

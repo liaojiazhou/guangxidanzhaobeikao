@@ -53,12 +53,19 @@ async function authenticateB(env, request) {
     for (const b of sig) expect += String.fromCharCode(b);
     expect = btoa(expect).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     if (expect !== parts[2]) return null;
+    let unverified = false;
     try {
-      const row = await env.DB.prepare("SELECT username, version FROM accounts WHERE username=?1")
+      const row = await env.DB.prepare("SELECT username, version, profile FROM accounts WHERE username=?1")
         .bind(payload.sub).first();
-      if (!row || Number(row.version) !== payload.ver) return null;
+      if (!row) return null;
+      // epoch 为准（改密/退出吊销后旧令牌失效）；普通 profile 更新只涨 version 不误杀令牌。
+      let prof = {};
+      try { prof = JSON.parse(row.profile || "{}"); } catch (e) { prof = {}; }
+      const epoch = Number.isInteger(prof._tokenEpoch) ? prof._tokenEpoch : 0;
+      if (epoch !== payload.epoch) return null;
+      unverified = !!prof._unverified;
     } catch (e) { return null; } // accounts 表未迁移时自有令牌不可用，走 A 令牌
-    return { username: payload.sub, via: "own" };
+    return { username: payload.sub, via: "own", unverified };
   }
   if (!env.SB_ANON_KEY) return null;
   let r;
@@ -85,7 +92,11 @@ function makeFeaturesDbB(DB) {
     async upsertLeaderboard(r) {
       const res = await run(
         "INSERT INTO leaderboard(username,account,day,month,total,correct,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7) " +
-        "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month,total=excluded.total,correct=excluded.correct,updated_at=excluded.updated_at " +
+        // total 只进不退：同账号同日累计只增，旧包/降分写不回退（correct 随较大 total 那份）
+        "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month," +
+        "total=MAX(leaderboard.total,excluded.total)," +
+        "correct=CASE WHEN excluded.total>=leaderboard.total THEN excluded.correct ELSE leaderboard.correct END," +
+        "updated_at=excluded.updated_at " +
         "WHERE excluded.updated_at>leaderboard.updated_at OR (excluded.updated_at=leaderboard.updated_at AND excluded.total>=leaderboard.total)",
         r.username, r.account, r.day, r.month, r.total, r.correct, r.updated_at);
       return !!(res && res.meta && res.meta.changes);
@@ -221,6 +232,9 @@ const FEATURES = ["leaderboard", "feedback", "stats", "grade"];
 const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8-nvfp8"};
 const BAILU_MODELS = ["bailu-auto", "bailu-2.7-free", "bailu-2.8", "bailu-2.8-free", "bailu-2.8-lite", "bailu-2.8-nvfp8"];
 const LB_SEP = "\u0001";
+// 刷榜钳制（2026-12-29）：单日 total 上限。题库整组约 4283 题，正常一天刷不完一遍，
+// 5000 已留足余量；写入与公开读出都钳制，历史被刷高的行读出时也压回上限。
+const LB_DAY_CAP = 5000;
 // 客户端 index.html 已公开的 OWNER_HASH（与 ip-stats 同值）；仅 ADMIN_USERNAME_SHA256 缺失时回退。
 const OWNER_HASH_FALLBACK = "f0e7f6b2e76198d434f5c2ac242292fdd54c828622070f5346d9d81af1df9305";
 
@@ -326,6 +340,10 @@ async function fLeaderboardGet(ctx, request) {
 const q = new URL(request.url).searchParams;
 const period = ["day", "week", "month", "avatar", "range"].includes(q.get("period"))? q.get("period"): "day";
 const limit = fClampInt(q.get("limit") || 200, 1, 1000);
+// v=2 公开榜去账号名（2026-12-29）：username 编码里的账号段换成不可逆 opaque id、
+// 不回 account 字段，聚合/头像/签名形状不变。默认 v1 保持旧客户端形状（仍含账号，
+// 前端切 v2 后服务端再关 v1）。opaque 同账号跨天稳定，客户端可聚合、不可反推账号。
+const v2 = q.get("v") === "2";
 let from = "", to = "", month = "";
 if (period === "avatar") { from = to = "1970-01-01";}
 else if (period === "month") { month = /^\d{4}-\d{2}$/.test(q.get("month") || "")? q.get("month"): fTodaySH().slice(0, 7);}
@@ -333,18 +351,38 @@ else if (period === "week") { const r = fWeekRange(fValidDay(q.get("day"))? q.ge
 else if (period === "range" && fValidDay(q.get("from")) && fValidDay(q.get("to"))) { from = q.get("from"); to = q.get("to");}
 else { from = to = fValidDay(q.get("day"))? q.get("day"): fTodaySH();}
 const rows = await ctx.db.listLeaderboard({ from, to, month, limit});
-return json({
-ok: true, server: ctx.server, period,
-rows: rows.map((r) => ({
-username: r.username, account: r.account, day: r.day, month: r.month,
-total: Number(r.total) || 0, correct: Number(r.correct) || 0,
-updated_at: fIso(r.updated_at), updated_at_ms: Number(r.updated_at) || 0,
-})),
-});
+const opaqueCache = new Map();
+async function opaqueOf(account) {
+if (!opaqueCache.has(account))
+opaqueCache.set(account, "u_" + (await fSha256("dz-lb:" + account)).slice(0, 16));
+return opaqueCache.get(account);
+}
+const out = [];
+for (const r of rows) {
+const total = Math.min(LB_DAY_CAP, Number(r.total) || 0);
+const correct = Math.min(total, Number(r.correct) || 0);
+let username = r.username;
+if (v2) {
+const parts = String(r.username || "").split(LB_SEP);
+const account = r.account || (parts.length >= 2 && parts[1] && period !== "avatar"? parts[1]: parts[0] || "");
+const opaque = await opaqueOf(account);
+if (period === "avatar") username = [opaque, parts[1] || "", parts[2] || ""].join(LB_SEP);
+else if (parts.length >= 2) username = [parts[0] || opaque, opaque, parts[2] || "", parts[3] || ""].join(LB_SEP);
+else username = ["同学" + opaque.slice(2, 6), opaque, "", ""].join(LB_SEP);
+out.push({ username, day: r.day, month: r.month, total, correct,
+updated_at: fIso(r.updated_at), updated_at_ms: Number(r.updated_at) || 0 });
+} else {
+out.push({ username, account: r.account, day: r.day, month: r.month, total, correct,
+updated_at: fIso(r.updated_at), updated_at_ms: Number(r.updated_at) || 0 });
+}
+}
+return json({ ok: true, server: ctx.server, period, v: v2? 2: 1, rows: out });
 }
 async function fLeaderboardPost(ctx, request) {
 const user = await ctx.verifyUser(request);
 if (!user) return json({ ok: false, error: "unauthorized"}, 401);
+// 未验证自有令牌（无 A 证明建号）不能冒充上榜；401 让旧客户端退 A 令牌重试。
+if (user.unverified) return json({ ok: false, error: "unverified-account", reason: "a-token-required"}, 401);
 const { body, error, status} = await fReadJson(request, 262144);
 if (error) return json({ ok: false, error}, status);
 const eventId = fEventId(body);
@@ -362,8 +400,12 @@ if (!username ||!fValidDay(day)) return json({ ok: false, error: "bad-row"}, 400
 const parts = username.split(LB_SEP);
 const account = parts.length >= 2 && parts[1]? parts[1]: username;
 if (account!== user.username) return json({ ok: false, error: "account-mismatch"}, 403);
-const total = fClampInt(r.total, 0, 100000);
-const correct = Math.min(total, fClampInt(r.correct, 0, 100000));
+// 日期合理性：不许未来榜（留 1 天时区余量）、不许远古行（头像行 1970 除外且 total 须 0）
+const todaySH = fTodaySH();
+if (day !== "1970-01-01" && (day > fAddDays(todaySH, 1) || day < "2020-01-01"))
+return json({ ok: false, error: "bad-day"}, 400);
+const total = day === "1970-01-01"? 0: fClampInt(r.total, 0, LB_DAY_CAP);
+const correct = Math.min(total, fClampInt(r.correct, 0, LB_DAY_CAP));
 let updated = Number(r.updated_at_ms) || now;
 if (updated > now + 5 * 60 * 1000) updated = now;
 rows.push({ username, account, day, month: day.slice(0, 7), total, correct, updated_at: updated});
@@ -390,7 +432,7 @@ async function fFeedbackPost(ctx, request) {
 // 反馈仅登录用户：无 token 或 token 已失效一律 401（与 AI 打分同口径，2026-12-29 定）。
 // 先鉴权再校验/去重，匿名请求不落库、不探重复、不占限流。
 const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
-if (!user) return json({ ok: false, error: "unauthorized", reason: "login-required", server: ctx.server}, 401);
+if (!user || user.unverified) return json({ ok: false, error: "unauthorized", reason: "login-required", server: ctx.server}, 401);
 const { body, error, status} = await fReadJson(request, 900000);
 if (error) return json({ ok: false, error}, status);
 const clientId = fEventId(body);
@@ -451,8 +493,8 @@ ip, region: fClean(body.region, 80), isp: fClean(body.isp, 80),
 platform: body.platform === "app"? "app": "web",
 device: fClean(body.device, 120), app_version: fClean(body.app_version, 20),
 };
-const asUser = user && (action === "report" ||!body.username || body.username === user.username);
-if (action === "report" &&!user) return json({ ok: false, error: "unauthorized"}, 401);
+const asUser = user && !user.unverified && (action === "report" ||!body.username || body.username === user.username);
+if (action === "report" && (!user || user.unverified)) return json({ ok: false, error: "unauthorized"}, 401);
 if (asUser) {
 const old = await ctx.db.getUserIp(user.username);
 const gap = old? now - Number(old.updated_at): Infinity;
@@ -643,7 +685,7 @@ if (body.ping)
 return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
 // AI 打分仅登录用户：无 token 或 token 已失效一律 401，游客不能打（小川 2026-12-28 定）。
 const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
-if (!user) return json({ ok: false, error: "unauthorized", reason: "login-required", provider, server: ctx.server}, 401);
+if (!user || user.unverified) return json({ ok: false, error: "unauthorized", reason: "login-required", provider, server: ctx.server}, 401);
 if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider}, 503);
 const items = Array.isArray(body.items)? body.items.slice(0, 8): [];
 if (!items.length) return json({ ok: false, error: "no-items"}, 400);
@@ -776,9 +818,9 @@ const day = String((r && r.day) || "");
 if (!username || !fValidDay(day)) { out.leaderboard.rejected++; continue; }
 const parts = username.split(LB_SEP);
 const account = fClean(r.account, 64) || (parts.length >= 2 && parts[1] ? parts[1] : username);
-const total = fClampInt(r.total, 0, 100000);
+const total = day === "1970-01-01"? 0: fClampInt(r.total, 0, LB_DAY_CAP);
 const applied = await ctx.db.upsertLeaderboard({ username, account, day, month: day.slice(0, 7),
-total, correct: Math.min(total, fClampInt(r.correct, 0, 100000)),
+total, correct: Math.min(total, fClampInt(r.correct, 0, LB_DAY_CAP)),
 updated_at: Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000) });
 if (applied) out.leaderboard.applied++; else out.leaderboard.stale++;
 }
