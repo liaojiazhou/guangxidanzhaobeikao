@@ -45,7 +45,13 @@ async function fetchJSON(url, init, timeoutMs) {
   try {
     const r = await fetch(url, { ...init, signal: ctrl.signal });
     const data = await r.json().catch(() => null);
-    if (!r.ok) throw new Error(`http ${r.status} ${data?.error?.code || data?.error?.type || ""} ${clean(data?.error?.message, 120)}`.trim());
+    if (!r.ok) {
+      const e = new Error(`http ${r.status} ${data?.error?.code || data?.error?.type || ""} ${clean(data?.error?.message, 120)}`.trim());
+      e.status = r.status;
+      e.retryable = [403, 408, 429, 500, 502, 503, 504].includes(r.status);
+      e.retryAfter = Number(r.headers?.get?.("retry-after")) || 0;
+      throw e;
+    }
     return data;
   } finally { clearTimeout(timer); }
 }
@@ -76,15 +82,30 @@ async function callGLM(key, prompt, sketches) {
       thinking: { type: "disabled" },
       response_format: { type: "json_object" },
     }),
-  }, 60000);
+  }, 30000);
+  // 智谱拥堵 429/503 退避重试 2 次（约0.8s/2.4s带抖动，尊重 Retry-After 上限5s），
+  // 固定 glm-4.7-flash 不切备用模型；单次超时30s，超时不重试早失败切入口。
+  const sendRetry = async (content) => {
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await send(content); } catch (e) {
+        lastErr = e;
+        if (![429, 503].includes(e?.status) || attempt === 2) throw e;
+        const wait = e.retryAfter > 0 ? Math.min(e.retryAfter * 1000, 5000)
+          : (attempt === 0 ? 800 : 2400) + Math.floor(Math.random() * 400);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+    throw lastErr;
+  };
   let data;
   try {
-    data = await send(sketches.length
+    data = await sendRetry(sketches.length
       ? [{ type: "text", text: prompt }, ...sketches.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url } }))]
       : prompt);
   } catch (e) {
-    if (!sketches.length) throw e;
-    data = await send(prompt);
+    if (!sketches.length || [429, 503].includes(e?.status)) throw e;
+    data = await sendRetry(prompt);
   }
   const content = data?.choices?.[0]?.message?.content;
   if (!content) throw new Error("glm empty");
@@ -315,6 +336,7 @@ export async function onRequest(context) {
       via: "cloudflare",
     });
   } catch (e) {
-    return json({ error: "grade failed", detail: String(e?.message || e).slice(0, 200) }, 502);
+    return json({ ok: false, error: "grade-failed", detail: String(e?.message || e).slice(0, 200),
+      upstream_status: Number(e?.status) || 0, retryable: !!e?.retryable }, 502);
   }
 }

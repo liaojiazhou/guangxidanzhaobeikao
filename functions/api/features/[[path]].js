@@ -199,7 +199,7 @@ function makeFeaturesDbB(DB) {
 // GET features/leaderboard?period=day|week|month|avatar&day=&month=&from=&to=&limit=
 // 公开查询，rows 形状与 A 的 leaderboard 表一致
 // POST features/leaderboard 登录上报 {eventId, rows:[{username,day,total,correct}]}（或单行字段）
-// POST features/feedback 游客/登录提交 {eventId|client_id, visitor_id, category, content,...}
+// POST features/feedback 仅登录提交 {eventId|client_id, visitor_id, category, content, images,...}，匿名/无效令牌 401
 // GET features/feedback 管理员列表
 // POST features/stats {action:heartbeat|report|guest_report, eventId, visitor_id,...}
 // GET|POST features/stats/list 管理员：{rows,guests,feedback,online}（形状同 A 的 ip-stats list）
@@ -387,6 +387,10 @@ total += t.length; if (total > 550000) return null; out.push(t);
 return out;
 }
 async function fFeedbackPost(ctx, request) {
+// 反馈仅登录用户：无 token 或 token 已失效一律 401（与 AI 打分同口径，2026-12-29 定）。
+// 先鉴权再校验/去重，匿名请求不落库、不探重复、不占限流。
+const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
+if (!user) return json({ ok: false, error: "unauthorized", reason: "login-required", server: ctx.server}, 401);
 const { body, error, status} = await fReadJson(request, 900000);
 if (error) return json({ ok: false, error}, status);
 const clientId = fEventId(body);
@@ -403,14 +407,13 @@ return json({ ok: true, server: ctx.server, duplicate: true});
 const visitorHash = await fSha256(visitorId);
 const recent = await ctx.db.countRecentFeedback(visitorHash, Date.now() - 10 * 60 * 1000);
 if (recent >= 5) return json({ ok: false, error: "too-frequent"}, 429);
-// 登录则记账号（以令牌为准，不信 body.username）；游客不记
-const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
+// 账号以令牌为准，不信 body.username
 const inserted = await ctx.db.insertFeedback({
 client_id: clientId,
 category: ["问题", "建议", "题目错误", "其他"].includes(body.category)? body.category: "问题",
 content, images: JSON.stringify(images), contact: fClean(body.contact, 50),
-account: user? user.username: "",
-display_name: user? (fClean(body.display_name, 40) || user.username): "",
+account: user.username,
+display_name: fClean(body.display_name, 40) || user.username,
 visitor_hash: visitorHash,
 platform: body.platform === "app"? "app": "web",
 app_version: fClean(body.app_version, 20),
@@ -554,13 +557,19 @@ const content = withImg
 : prompt;
 const payload = { model, messages: [{ role: "user", content}], temperature: 0.1, max_tokens: 800};
 if (provider === "zhipu") { payload.thinking = { type: "disabled"}; payload.response_format = { type: "json_object"};}
-// 智谱 429（繁忙限流）服务端退避重试 2 次（共 3 次尝试），仍不切备用模型；
-// 其余 provider / 其余状态码不重试，失败由客户端按协议切下一台/下一路。
+// 智谱拥堵（429 繁忙 / 503 过载）服务端退避重试 2 次（共 3 次尝试，间隔约
+// 0.8s/2.4s 带抖动，尊重 Retry-After 上限 5s），仍固定 glm-4.7-flash 不切备用模型；
+// 单次超时智谱 30s（拥堵排队太久不如早失败让客户端切入口，整卷预算 600s、
+// 服务端 2 并发，30s×3 轮仍远在预算内），其余 provider 60s。
+// 超时不重试（避免给拥堵上游再压一单）；其余状态码不重试。
+// 所有上游失败都抛带 status 的 Error，fGradePost 统一转 JSON 502（retryable），
+// 白鹿上游 403（Cloudflare 拦截 HTML 页）也不例外，客户端据此切下一台/下一路。
 const maxAttempts = provider === "zhipu" ? 3 : 1;
+const timeoutMs = provider === "zhipu" ? 30000 : 60000;
 let data = null;
 for (let attempt = 0; attempt < maxAttempts; attempt++) {
 const ctrl = new AbortController();
-const timer = setTimeout(() => ctrl.abort(), 60000);
+const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 let r;
 try {
 r = await ctx.fetchImpl(urls[provider], {
@@ -572,13 +581,22 @@ headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
 body: JSON.stringify(payload),
 });
 data = await r.json().catch(() => null);
+} catch (e) {
+const err = new Error(ctrl.signal.aborted
+? `ai timeout ${timeoutMs}ms`
+: `ai fetch failed ${fClean(e && e.message, 120)}`);
+err.status = ctrl.signal.aborted ? 504 : 502;
+err.retryable = true;
+throw err;
 } finally { clearTimeout(timer);}
 if (r.ok) break;
 const err = new Error(`ai http ${r.status} ${fClean(data && data.error && (data.error.code || data.error.type), 60)} ${fClean(data && data.error && data.error.message, 120)}`.trim());
 err.status = r.status;
-if (r.status !== 429 || attempt === maxAttempts - 1) throw err;
+err.retryable = [403, 408, 429, 500, 502, 503, 504].includes(r.status);
+if (![429, 503].includes(r.status) || attempt === maxAttempts - 1) throw err;
 const retryAfter = Number(r.headers && r.headers.get && r.headers.get("retry-after"));
-const waitMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 5000) : (attempt === 0 ? 600 : 1800);
+const waitMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 5000)
+: (attempt === 0 ? 800 : 2400) + Math.floor(Math.random() * 400);
 await new Promise((resolve) => setTimeout(resolve, waitMs));
 }
 const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
@@ -686,7 +704,9 @@ provider, model, fallback: false,
 try {
 await Promise.all([worker(), worker()]);
 } catch (e) {
-return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160), provider, server: ctx.server}, 502);
+return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160),
+upstream_status: Number(e && e.status) || 0, retryable: !!(e && e.retryable),
+provider, server: ctx.server}, 502);
 }
 const result = { ok: true, grades, provider, model, fallback: false, guest: false, server: ctx.server, duplicate: false};
 if (eventId) {
