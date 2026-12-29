@@ -89,14 +89,17 @@ function makeFeaturesDbB(DB) {
     async recordEvent(id, kind, actor, now) {
       await run("INSERT OR IGNORE INTO feature_events(event_id,kind,actor,created_at) VALUES(?1,?2,?3,?4)", id, kind, actor, now);
     },
-    async upsertLeaderboard(r) {
+    async upsertLeaderboard(r, force) {
       const res = await run(
         "INSERT INTO leaderboard(username,account,day,month,total,correct,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7) " +
-        // total 只进不退：同账号同日累计只增，旧包/降分写不回退（correct 随较大 total 那份）
-        "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month," +
-        "total=MAX(leaderboard.total,excluded.total)," +
-        "correct=CASE WHEN excluded.total>=leaderboard.total THEN excluded.correct ELSE leaderboard.correct END," +
-        "updated_at=excluded.updated_at " +
+        // total 只进不退：同账号同日累计只增，旧包/降分写不回退（correct 随较大 total 那份）；
+        // force（admin 导入）整行覆盖，可清理被刷行
+        (force
+          ? "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month,total=excluded.total,correct=excluded.correct,updated_at=excluded.updated_at "
+          : "ON CONFLICT(username,day) DO UPDATE SET account=excluded.account,month=excluded.month," +
+            "total=MAX(leaderboard.total,excluded.total)," +
+            "correct=CASE WHEN excluded.total>=leaderboard.total THEN excluded.correct ELSE leaderboard.correct END," +
+            "updated_at=excluded.updated_at ") +
         "WHERE excluded.updated_at>leaderboard.updated_at OR (excluded.updated_at=leaderboard.updated_at AND excluded.total>=leaderboard.total)",
         r.username, r.account, r.day, r.month, r.total, r.correct, r.updated_at);
       return !!(res && res.meta && res.meta.changes);
@@ -820,9 +823,10 @@ if (!username || !fValidDay(day)) { out.leaderboard.rejected++; continue; }
 const parts = username.split(LB_SEP);
 const account = fClean(r.account, 64) || (parts.length >= 2 && parts[1] ? parts[1] : username);
 const total = day === "1970-01-01"? 0: fClampInt(r.total, 0, LB_DAY_CAP);
+// admin 导入可 force 降分（互备密钥可信，清理被刷行/对账纠错）；普通上报只进不退
 const applied = await ctx.db.upsertLeaderboard({ username, account, day, month: day.slice(0, 7),
 total, correct: Math.min(total, fClampInt(r.correct, 0, LB_DAY_CAP)),
-updated_at: Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000) });
+updated_at: Math.min(fMs(r.updated_at_ms || r.updated_at, now), now + 5 * 60 * 1000) }, true);
 if (applied) out.leaderboard.applied++; else out.leaderboard.stale++;
 }
 const fbRows = Array.isArray(body.feedback) ? body.feedback.slice(0, 500) : [];
