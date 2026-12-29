@@ -29,14 +29,25 @@ export default {
     headers.delete('host');
     const init = { method: request.method, headers, redirect: 'manual' };
     if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
-    const resp = await fetch(target, init);
+    let resp;
+    try { resp = await fetch(target, init); } catch (e) {
+      return new Response(JSON.stringify({ ok: false, error: 'upstream fetch failed', retryable: true }),
+        { status: 502, headers: { 'Content-Type': 'application/json', ...CORS } });
+    }
+    // 缓冲完整响应体再回：透传流实测 IncompleteRead 截断 JSON，客户端无法按 error 切路。
+    // API 响应都是小 JSON；/b 的 index/app.apk 较大但缓冲可接受（app.apk 约400KB）。
+    let buf;
+    try { buf = await resp.arrayBuffer(); } catch (e) {
+      return new Response(JSON.stringify({ ok: false, error: 'upstream read failed', retryable: true }),
+        { status: 502, headers: { 'Content-Type': 'application/json', ...CORS } });
+    }
     const out = new Headers(resp.headers);
-    out.delete('content-length');
     out.delete('content-encoding');
+    out.set('content-length', String(buf.byteLength));
     const loc = out.get('location');
     if (loc && loc.startsWith(upstream)) out.set('location', prefix + loc.slice(upstream.length));
     else if (loc && loc.startsWith('/') && !loc.startsWith('//')) out.set('location', prefix + loc);
     if (prefix !== '/b') for (const [k, v] of Object.entries(CORS)) out.set(k, v);
-    return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: out });
+    return new Response(buf, { status: resp.status, statusText: resp.statusText, headers: out });
   },
 };

@@ -3,7 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 // report：必须带本人登录令牌，只能写自己账号一行
 // guest_report：游客匿名上报，只写自己的匿名设备标识一行（服务端存哈希）
 // heartbeat：游客/登录用户每45秒心跳，更新最近活跃；list 按近2分钟算当前在线
-// feedback_submit：游客/登录都能提交反馈（限流+client_id 去重），登录时服务端验令牌才记账号
+// feedback_submit：仅登录提交反馈（限流+client_id 去重），匿名/无效令牌 401，坏图 400
 // list：必须带小川账号登录令牌（账号 SHA-256 哈希比对，不存明文账号），返回登录用户+游客+在线数+反馈
 // 部署：Edge Function 名 ip-stats，Verify JWT 关闭（函数内自己验令牌）
 const OWNER_HASH = "f0e7f6b2e76198d434f5c2ac242292fdd54c828622070f5346d9d81af1df9305";
@@ -95,6 +95,26 @@ Deno.serve(async (req) => {
       return json({ ok: true, online: true });
     }
     if (action === "feedback_submit") {
+      // 反馈仅登录：必须带本人 A 令牌且与 username 一致，匿名/伪造一律 401 不落库
+      const fbUname = String(body.username || "").trim();
+      const fbToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+      if (!fbUname || !fbToken || !/^[A-Za-z0-9_]{3,16}$/.test(fbUname))
+        return json({ ok: false, error: "unauthorized", reason: "login-required" }, 401);
+      const { data: { user: fbUser } } = await sb.auth.getUser(fbToken);
+      if (!fbUser || fbUser.email !== `${fbUname}@danzhao.local`)
+        return json({ ok: false, error: "unauthorized", reason: "login-required" }, 401);
+      // 带图校验与 B/C 同口径（A 表不存图片本体，只校验不丢弃语义：坏图直接 400）
+      if (body.images != null) {
+        const imgs = body.images;
+        let total = 0; let bad = !Array.isArray(imgs) || imgs.length > 3;
+        if (!bad) for (const x of imgs) {
+          const t = String(x || "");
+          total += t.length;
+          if (t.length > 200000 || total > 550000 ||
+              !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(t)) { bad = true; break; }
+        }
+        if (bad) return json({ ok: false, error: "bad-images" }, 400);
+      }
       const visitorId = String(body.visitor_id || "").trim();
       if (!/^[A-Za-z0-9_-]{16,64}$/.test(visitorId)) return json({ error: "游客标识不对" }, 400);
       const clientId = clean(body.client_id, 64);
@@ -113,13 +133,7 @@ Deno.serve(async (req) => {
           .eq("ip", fbIp).gte("created_at", since);
         if ((ipCount || 0) >= 10) return json({ error: "当前网络提交太频繁了，请等一会儿再试" }, 429);
       }
-      let account = "", displayName = "";
-      const uname = String(body.username || "").trim();
-      const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-      if (uname && token && /^[A-Za-z0-9_]{3,16}$/.test(uname)) {
-        const { data: { user } } = await sb.auth.getUser(token);
-        if (user && user.email === `${uname}@danzhao.local`) { account = uname; displayName = clean(body.display_name, 40) || uname; }
-      }
+      const account = fbUname, displayName = clean(body.display_name, 40) || fbUname;
       const { error: e } = await sb.from("feedback").insert({
         client_id: clientId, category, content,
         contact: clean(body.contact, 50), account, display_name: displayName,
