@@ -655,7 +655,7 @@ if (provider === "doubao") return fClean(ctx.getEnv("DOUBAO_MODEL"), 80) || GRAD
 return BAILU_MODELS.includes(body && body.model)? body.model: GRADE_MODELS.bailu;
 }
 // 每日限额（上海日期，ai_usage 计数，B/C 各自独立计数）：
-// - 每 IP 每天 GRADE_IP_DAILY_LIMIT 组（默认 60，登录用户按 IP 算，provider 键 ip:<IP哈希>）；
+// - 每 IP 每天 GRADE_IP_DAILY_LIMIT 组（默认 300，登录用户按 IP 算，provider 键 ip:<IP哈希>）；
 // - 各 provider 每日总限额：调用组数 + 预留 token（1500/组，按实际用量结算、失败退 token）。
 //   豆包保留原口径 DOUBAO_DAILY_TOKEN_LIMIT 默认 490000 / DOUBAO_DAILY_CALL_LIMIT 默认 1000；
 //   智谱 ZHIPU_DAILY_CALL_LIMIT 默认 2000 / ZHIPU_DAILY_TOKEN_LIMIT 默认 5000000；
@@ -673,7 +673,7 @@ return fClampInt(v === undefined || v === null || String(v).trim() === "" ? def 
 return {
 callCap: envInt(P + "_DAILY_CALL_LIMIT", defCall, 100000),
 tokenLimit: envInt(P + "_DAILY_TOKEN_LIMIT", defToken, 10000000),
-ipCap: envInt("GRADE_IP_DAILY_LIMIT", 60, 10000),
+ipCap: envInt("GRADE_IP_DAILY_LIMIT", 300, 10000),
 };
 }
 async function fGradePost(ctx, request) {
