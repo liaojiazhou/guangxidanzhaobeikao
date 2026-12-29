@@ -141,7 +141,7 @@ async function callDoubao(key, prompt) {
   const data = await fetchJSON("https://ark.cn-beijing.volces.com/api/v3/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model: MODEL.doubao, temperature: 0.1, max_tokens: 768,
+    body: JSON.stringify({ model: MODEL.doubao, temperature: 0.1, max_tokens: 400, thinking: { type: "disabled" }, response_format: { type: "json_object" },
       messages: [{ role: "user", content: prompt }] }),
   }, 60000);
   const content = data?.choices?.[0]?.message?.content;
@@ -327,7 +327,7 @@ export async function onRequest(context) {
         grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env);
       }
     }
-    await Promise.all([worker(), worker()]);
+    await Promise.all(Array.from({ length: Math.min(items.length, 6) }, () => worker()));
     const providers = [...new Set(grades.map((g) => g.provider))];
     const provider = providers.length === 1 ? providers[0] : grades[0].provider;
     return json({

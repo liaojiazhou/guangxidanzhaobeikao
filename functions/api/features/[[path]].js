@@ -579,12 +579,12 @@ if (!subs.length) throw new Error("no subs");
 const lines = subs.map((s, i) =>
 `${i + 1}.(${Number(s.points) || 0}分)${fClean(s.q, 240)}\n参考答案:${fClean(s.reference, 300)}\n` +
 `得分点:${(Array.isArray(s.rubric)? s.rubric.slice(0, 6): []).map((x) => fClean(x, 60)).join("；")}\n` +
-`学生答案:${fClean(s.answer, 800) || "(没写)"}${s.sketch? "(附草图)": ""}`
+`学生答案:${fClean(s.answer, 700) || "(没写)"}${s.sketch? "(附草图)": ""}`
 ).join("\n");
 const prompt =
 `广西单招综合探究阅卷。严格逐小问只根据学生答案打分，参考答案和得分点是标准答案、不是学生写的，绝不能当成学生答案。学生答案与题目无关、乱写、答非所问、没写，一律0分；只答到部分得分点按比例给分；意思对即给分不要求原文；0.5倍数不超满分。给分前先核对学生原文确实包含该得分点，核对不上不给。\n` +
-`题:${fClean(item.title, 100)}\n材料:${fClean(item.material, 900)}\n${lines}\n` +
-`只输出JSON:{"subs":[{"score":数字,"comment":"点评≤24字"}]}共${subs.length}项顺序一致。`;
+`题:${fClean(item.title, 100)}\n材料:${fClean(item.material, 700)}\n${lines}\n` +
+`只输出JSON:{"subs":[{"score":数字,"comment":"点评≤16字"}]}共${subs.length}项顺序一致。`;
 const sketches = subs.map((s) => String(s.sketch || ""))
 .filter((x) => x.startsWith("data:image/") && x.length <= 2000000);
 return { subs, prompt, sketches};
@@ -600,8 +600,8 @@ const withImg = provider === "bailu" && sketches.length;
 const content = withImg
 ? [{ type: "text", text: prompt},...sketches.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url}}))]
 : prompt;
-const payload = { model, messages: [{ role: "user", content}], temperature: 0.1, max_tokens: 800};
-if (provider === "zhipu") { payload.thinking = { type: "disabled"}; payload.response_format = { type: "json_object"};}
+const payload = { model, messages: [{ role: "user", content}], temperature: 0.1, max_tokens: 400};
+if (provider === "zhipu" || provider === "doubao") { payload.thinking = { type: "disabled"}; payload.response_format = { type: "json_object"};} // 豆包关深度思考：阅卷只需对照得分点，思考链是长答案整卷慢的主因
 // 智谱拥堵（429 繁忙 / 503 过载）服务端退避重试 2 次（共 3 次尝试，间隔约
 // 0.8s/2.4s 带抖动，尊重 Retry-After 上限 5s），仍固定 glm-4.7-flash 不切备用模型；
 // 单次超时智谱 30s（拥堵排队太久不如早失败让客户端切入口，整卷预算 600s、
@@ -748,7 +748,7 @@ provider, model, fallback: false,
 }
 }
 try {
-await Promise.all([worker(), worker()]);
+await Promise.all(Array.from({ length: Math.min(items.length, 6)}, () => worker())); // 整卷6组全并发，长答案不再2并发排3轮
 } catch (e) {
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160),
 upstream_status: Number(e && e.status) || 0, retryable: !!(e && e.retryable),
