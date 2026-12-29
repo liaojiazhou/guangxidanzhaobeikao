@@ -1537,7 +1537,8 @@ if (provider === "zhipu") { payload.thinking = { type: "disabled"}; payload.resp
 // 单次超时智谱 30s（拥堵排队太久不如早失败让客户端切入口，整卷预算 600s、
 // 服务端 2 并发，30s×3 轮仍远在预算内），其余 provider 60s。
 // 超时不重试（避免给拥堵上游再压一单）；其余状态码不重试。
-// 所有上游失败都抛带 status 的 Error，fGradePost 统一转 JSON 502（retryable），
+// 所有上游失败都抛带 status 的 Error，fGradePost 统一转 JSON 500（retryable；
+// 不用 502：Cloudflare 会把 Pages Function 的 502 响应体换成纯文本错误页，JSON 丢失），
 // 白鹿上游 403（Cloudflare 拦截 HTML 页）也不例外，客户端据此切下一台/下一路。
 const maxAttempts = provider === "zhipu" ? 3 : 1;
 const timeoutMs = provider === "zhipu" ? 30000 : 60000;
@@ -1681,7 +1682,7 @@ await Promise.all([worker(), worker()]);
 } catch (e) {
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160),
 upstream_status: Number(e && e.status) || 0, retryable: !!(e && e.retryable),
-provider, server: ctx.server}, 502);
+provider, server: ctx.server}, 500);
 }
 const result = { ok: true, grades, provider, model, fallback: false, guest: false, server: ctx.server, duplicate: false};
 if (eventId) {

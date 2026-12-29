@@ -337,6 +337,6 @@ export async function onRequest(context) {
     });
   } catch (e) {
     return json({ ok: false, error: "grade-failed", detail: String(e?.message || e).slice(0, 200),
-      upstream_status: Number(e?.status) || 0, retryable: !!e?.retryable }, 502);
+      upstream_status: Number(e?.status) || 0, retryable: !!e?.retryable }, 500); // 不用502：CF会换纯文本错误页
   }
 }

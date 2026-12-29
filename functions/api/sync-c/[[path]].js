@@ -46,11 +46,11 @@ export async function onRequest(context) {
 
   // 缓冲完整响应体再回：直接透传 resp.body 流时实测出现 IncompleteRead
   // （JSON 被截断，客户端解析失败误判入口挂掉、无法按 error 切路）。
-  // 本接口响应都是小 JSON，缓冲无压力；上游读失败转 JSON 502 可切路。
+  // 本接口响应都是小 JSON，缓冲无压力；上游读失败转 JSON 500 可切路（502 会被 CF 换纯文本页）。
   let buf;
   try { buf = await resp.arrayBuffer(); } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: "upstream read failed", retryable: true }), {
-      status: 502, headers: { "Content-Type": "application/json", ...CORS },
+      status: 500, headers: { "Content-Type": "application/json", ...CORS },
     });
   }
   const outHeaders = new Headers();

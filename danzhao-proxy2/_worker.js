@@ -32,14 +32,14 @@ export default {
     let resp;
     try { resp = await fetch(target, init); } catch (e) {
       return new Response(JSON.stringify({ ok: false, error: 'upstream fetch failed', retryable: true }),
-        { status: 502, headers: { 'Content-Type': 'application/json', ...CORS } });
+        { status: 500, headers: { 'Content-Type': 'application/json', ...CORS } });
     }
     // 缓冲完整响应体再回：透传流实测 IncompleteRead 截断 JSON，客户端无法按 error 切路。
     // API 响应都是小 JSON；/b 的 index/app.apk 较大但缓冲可接受（app.apk 约400KB）。
     let buf;
     try { buf = await resp.arrayBuffer(); } catch (e) {
       return new Response(JSON.stringify({ ok: false, error: 'upstream read failed', retryable: true }),
-        { status: 502, headers: { 'Content-Type': 'application/json', ...CORS } });
+        { status: 500, headers: { 'Content-Type': 'application/json', ...CORS } });
     }
     const out = new Headers(resp.headers);
     out.delete('content-encoding');
