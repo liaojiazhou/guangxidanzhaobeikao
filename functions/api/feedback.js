@@ -62,9 +62,11 @@ if (payload.uv) return null; // 未验证账号（抢注/heal建号）不认，�
 try {
 const row = await env.DB.prepare("SELECT username, version, profile FROM accounts WHERE username=?1")
 .bind(payload.sub).first();
-if (!row || Number(row.version) !== payload.ver) return null;
+if (!row) return null;
 let prof = {};
 try { prof = typeof row.profile === "string" ? JSON.parse(row.profile || "{}") : (row.profile || {}); } catch {}
+const epoch = Number.isInteger(prof._tokenEpoch) ? prof._tokenEpoch : 0;
+if (epoch !== payload.epoch) return null; // 改密/退出吊销后旧令牌失效，与 features 同口径
 if (prof && prof._unverified) return null;
 } catch { return null; }
 return { username: payload.sub, token, via: "own" };
