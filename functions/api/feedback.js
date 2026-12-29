@@ -58,10 +58,14 @@ let expect = "";
 for (const b of sig) expect += String.fromCharCode(b);
 expect = btoa(expect).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 if (expect !== parts[2]) return null;
+if (payload.uv) return null; // 未验证账号（抢注/heal建号）不认，与 B/C features 同口径
 try {
-const row = await env.DB.prepare("SELECT username, version FROM accounts WHERE username=?1")
+const row = await env.DB.prepare("SELECT username, version, profile FROM accounts WHERE username=?1")
 .bind(payload.sub).first();
 if (!row || Number(row.version) !== payload.ver) return null;
+let prof = {};
+try { prof = typeof row.profile === "string" ? JSON.parse(row.profile || "{}") : (row.profile || {}); } catch {}
+if (prof && prof._unverified) return null;
 } catch { return null; }
 return { username: payload.sub, token, via: "own" };
 }
