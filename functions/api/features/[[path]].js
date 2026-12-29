@@ -112,6 +112,13 @@ function makeFeaturesDbB(DB) {
         "SELECT username,account,day,month,total,correct,updated_at FROM leaderboard WHERE day>=?1 AND day<=?2 ORDER BY total DESC,correct DESC LIMIT ?3",
         from, to, limit);
     },
+    async getLeaderboardRow(username, day) {
+      return first("SELECT total,correct,updated_at FROM leaderboard WHERE username=?1 AND day=?2", username, day);
+    },
+    async countVisitorsByIp(ip, since) {
+      const r = await first("SELECT COUNT(*) AS n FROM visitor_ip WHERE ip=?1 AND first_seen>=?2", ip, since);
+      return Number(r && r.n) || 0;
+    },
     async getFeedback(id) { return first("SELECT client_id FROM feedback WHERE client_id=?1", id); },
     async countRecentFeedback(hash, since) {
       const r = await first("SELECT COUNT(*) AS n FROM feedback WHERE visitor_hash=?1 AND created_at>=?2", hash, since);
@@ -235,9 +242,11 @@ const FEATURES = ["leaderboard", "feedback", "stats", "grade"];
 const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8-nvfp8"};
 const BAILU_MODELS = ["bailu-auto", "bailu-2.7-free", "bailu-2.8", "bailu-2.8-free", "bailu-2.8-lite", "bailu-2.8-nvfp8"];
 const LB_SEP = "\u0001";
-// 刷榜钳制（2026-12-29）：单日 total 上限。题库整组约 4283 题，正常一天刷不完一遍，
-// 5000 已留足余量；写入与公开读出都钳制，历史被刷高的行读出时也压回上限。
-const LB_DAY_CAP = 5000;
+// 刷榜钳制（2026-12-29 收紧）：单日 total 上限 1000。原 5000 等于整库刷一遍还多，
+// 自报即可霸榜；1000 已远超正常一天量（每日卷 76 + 章节练习，1.5 小时计划）。
+// 写入与公开读出都钳制，历史被刷高的行读出时也压回上限。另有增速钳制（见上报处）：
+// 当天 total 不能超过按上海时间已流逝分钟数推算的上限，凌晨报满 1000 直接压回。
+const LB_DAY_CAP = 1000;
 // 客户端 index.html 已公开的 OWNER_HASH（与 ip-stats 同值）；仅 ADMIN_USERNAME_SHA256 缺失时回退。
 const OWNER_HASH_FALLBACK = "f0e7f6b2e76198d434f5c2ac242292fdd54c828622070f5346d9d81af1df9305";
 
@@ -407,7 +416,19 @@ if (account!== user.username) return json({ ok: false, error: "account-mismatch"
 const todaySH = fTodaySH();
 if (day !== "1970-01-01" && (day > fAddDays(todaySH, 1) || day < "2020-01-01"))
 return json({ ok: false, error: "bad-day"}, 400);
-const total = day === "1970-01-01"? 0: fClampInt(r.total, 0, LB_DAY_CAP);
+let total = day === "1970-01-01"? 0: fClampInt(r.total, 0, LB_DAY_CAP);
+// 增速钳制（防自报霸榜）：今天的行按上海时间已流逝分钟封顶（120 起步 + 6 题/分钟，
+// 约 2.5 小时后放开到日上限）；已有行再按距上次上报的分钟限增量，离线久了回来
+// 上报不受影响（间隔越长允许增量越大），但脚本瞬间把 total 拉满会被压回。
+if (day === todaySH) {
+const minsToday = Math.floor(((now + 8 * 3600e3) % 86400e3) / 60000);
+total = Math.min(total, 120 + minsToday * 6);
+const prev = ctx.db.getLeaderboardRow ? await ctx.db.getLeaderboardRow(username, day) : null;
+if (prev && Number(prev.total) > 0) {
+const elapsedMin = Math.max(0, (now - Number(prev.updated_at || now)) / 60000);
+total = Math.min(total, Math.min(LB_DAY_CAP, Number(prev.total)) + 120 + Math.floor(elapsedMin * 6));
+}
+}
 const correct = Math.min(total, fClampInt(r.correct, 0, LB_DAY_CAP));
 let updated = Number(r.updated_at_ms) || now;
 if (updated > now + 5 * 60 * 1000) updated = now;
@@ -482,24 +503,31 @@ async function fStatsPost(ctx, request) {
 const { body, error, status} = await fReadJson(request, 65536);
 if (error) return json({ ok: false, error}, status);
 const action = ["heartbeat", "report", "guest_report"].includes(body.action)? body.action: "heartbeat";
-const eventId = fEventId(body);
-if (eventId && (await ctx.db.seenEvent(eventId)))
-return json({ ok: true, server: ctx.server, duplicate: true, online: true});
 const visitorId = String(body.visitor_id || "").trim();
 const visitorHash = /^[A-Za-z0-9_-]{16,64}$/.test(visitorId)? await fSha256(visitorId): "";
 const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
 const ip = fReqIp(request, body.ip);
 if (!ip) return json({ ok: false, error: "ip-required"}, 400);
 const now = Date.now();
+// 事件去重按人隔离：旧版全局 eventId，别人预占/撞号会让正常上报被当重复吞掉。
+const eventId = fEventId(body);
+const evKey = eventId ? "stats:" + (user ? user.username : visitorHash.slice(0, 16)) + ":" + eventId : "";
+if (evKey && (await ctx.db.seenEvent(evKey)))
+return json({ ok: true, server: ctx.server, duplicate: true, online: true});
 const common = {
 ip, region: fClean(body.region, 80), isp: fClean(body.isp, 80),
 platform: body.platform === "app"? "app": "web",
-device: fClean(body.device, 120), app_version: fClean(body.app_version, 20),
+device: fClean(body.device, 120),
+// app_version 只认版本号形状，防把任意字符串塞进统计展示
+app_version: /^[0-9A-Za-z.\-]{1,20}$/.test(String(body.app_version || "")) ? String(body.app_version) : "",
 };
 const asUser = user && !user.unverified && (action === "report" ||!body.username || body.username === user.username);
 if (action === "report" && (!user || user.unverified)) return json({ ok: false, error: "unauthorized"}, 401);
 if (asUser) {
 const old = await ctx.db.getUserIp(user.username);
+// 心跳节流：客户端 45 秒一次，15 秒内重复写直接回在线不落库，防刷写放大
+if (old && action === "heartbeat" && now - Number(old.updated_at) < 15000)
+return json({ ok: true, server: ctx.server, duplicate: false, online: true, throttled: true});
 const gap = old? now - Number(old.updated_at): Infinity;
 await ctx.db.upsertUserIp({
 account: user.username,
@@ -515,6 +543,15 @@ updated_at: now,
 } else {
 if (!visitorHash) return json({ ok: false, error: "bad-visitor"}, 400);
 const old = await ctx.db.getVisitorIp(visitorHash);
+if (old && action === "heartbeat" && now - Number(old.updated_at) < 15000)
+return json({ ok: true, server: ctx.server, duplicate: false, online: true, throttled: true});
+// 统计污染防护：新游客行按 IP 限量（同 IP 24 小时最多新建 100 个游客标识），
+// 防脚本轮换 visitor_id 灌爆游客表、把真人挤出统计列表前 500。已有行更新不受限，
+// 学校 NAT 共用 IP 一天 100 台新设备也够。
+if (!old && ctx.db.countVisitorsByIp) {
+const fresh = await ctx.db.countVisitorsByIp(ip, now - 24 * 3600e3);
+if (fresh >= 100) return json({ ok: false, error: "too-many-visitors"}, 429);
+}
 const gap = old? now - Number(old.updated_at): Infinity;
 await ctx.db.upsertVisitorIp({
 visitor_hash: visitorHash,...common,
@@ -525,7 +562,7 @@ first_seen: old? Number(old.first_seen): now,
 updated_at: now,
 });
 }
-if (eventId) await ctx.db.recordEvent(eventId, "stats:" + action, user? user.username: visitorHash.slice(0, 16), now);
+if (evKey) await ctx.db.recordEvent(evKey, "stats:" + action, user? user.username: visitorHash.slice(0, 16), now);
 return json({ ok: true, server: ctx.server, duplicate: false, online: true});
 }
 async function fStatsList(ctx, request) {
@@ -685,8 +722,13 @@ const keyCandidates = provider === "doubao"
 : [ctx.getEnv(provider.toUpperCase() + "_API_KEY")];
 const key = String(keyCandidates.find((v) => String(v || "").trim()) || "").trim();
 const model = fGradeModel(ctx, provider, body);
-if (body.ping)
-return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
+if (body.ping) {
+// ping 顺带回限额口径（每 IP 每天组数等），线上可直接核对 300 是否生效，不耗额度
+const lim = fGradeLimits(ctx, provider);
+return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key,
+ipDailyLimit: lim.ipCap, dailyCallLimit: lim.callCap, dailyTokenLimit: lim.tokenLimit,
+concurrency: provider === "zhipu" ? 2 : 6});
+}
 // AI 打分仅登录用户：无 token 或 token 已失效一律 401，游客不能打（小川 2026-12-28 定）。
 const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
 if (!user || user.unverified) return json({ ok: false, error: "unauthorized", reason: "login-required", provider, server: ctx.server}, 401);
@@ -719,24 +761,21 @@ if (!(await ctx.db.reserveAi(day, "ip:" + ipHash.slice(0, 32), items.length, 0, 
 try { await ctx.db.refundAi(day, provider, items.length, estTotal); } catch (_) {}
 return json({ ok: false, error: "grade-limit", scope: "ip", provider, server: ctx.server}, 429);
 }
-// 本台内不跨 provider 回退（智谱繁忙也不切备用）；B 失败由客户端按协议切 C/旧线路。
-// 失败组退回预留 token、调用次不退（防拿失败请求刷上游）；成功组按实际用量结算。
+// 本台内不跨 provider 回退（选定只用那家，智谱繁忙也不切备用模型/别家）；
+// B 失败由客户端按协议切 C/旧线路（同一家）。失败组退回预留 token、调用次不退
+// （防拿失败请求刷上游）；成功组按实际用量结算。
+// 智谱降并发防 429 整批陪葬（2026-12-29）：免费档并发低，整卷 6 组全并发必撞 429，
+// 旧逻辑任一组失败整批丢弃、已打好的组也白打。现智谱并发 2 并错峰启动；第一轮
+// 失败的组不立刻判死，等其余组打完后串行补打一轮（间隔 1.5 秒），补打仍失败才
+// 整批报错。豆包/白鹿并发 6 不变，同样享受失败串行补打。
 const grades = new Array(items.length);
-let next = 0;
-async function worker() {
-while (next < items.length) {
-const i = next++;
+const failures = new Map();
+async function gradeOne(i) {
 const { subs, prompt, sketches} = built[i];
-let res;
-try {
-res = await fCallAi(ctx, provider, key, model, prompt, sketches);
-} catch (e) {
-try { await ctx.db.refundAi(day, provider, 0, estPer); } catch (_) {}
-throw e;
-}
-try { await ctx.db.settleAi(day, provider, estPer, res.usage); } catch (_) {}
+const res = await fCallAi(ctx, provider, key, model, prompt, sketches);
 const arr = Array.isArray(res.out && res.out.subs)? res.out.subs: [];
 if (arr.length!== subs.length) throw new Error("subs mismatch");
+try { await ctx.db.settleAi(day, provider, estPer, res.usage); } catch (_) {}
 const graded = subs.map((s, j) => ({
 score: fClampScore(arr[j] && arr[j].score, Number(s.points) || 0),
 comment: fClean(arr[j] && arr[j].comment, 160),
@@ -746,11 +785,35 @@ score: graded.reduce((a, x) => a + x.score, 0), subs: graded,
 provider, model, fallback: false,
 };
 }
+let next = 0;
+async function worker() {
+while (next < items.length) {
+const i = next++;
+try { await gradeOne(i); } catch (e) { failures.set(i, e); }
 }
-try {
-await Promise.all(Array.from({ length: Math.min(items.length, 6)}, () => worker())); // 整卷6组全并发，长答案不再2并发排3轮
-} catch (e) {
+}
+const concurrency = provider === "zhipu" ? 2 : 6;
+await Promise.all(Array.from({ length: Math.min(items.length, concurrency)}, async (_, w) => {
+if (provider === "zhipu" && w > 0) await new Promise((r) => setTimeout(r, 400 * w)); // 错峰启动，别同一瞬间撞上游
+await worker();
+}));
+if (failures.size) {
+// 串行补打失败组：此时本台对上游只剩 1 并发，429 概率大降；补打成功不重复结算
+// （gradeOne 成功才 settle，失败未 settle），最终失败才退预留 token。
+const retryIdx = [...failures.keys()];
+failures.clear();
+for (const i of retryIdx) {
+await new Promise((r) => setTimeout(r, 1500));
+try { await gradeOne(i); } catch (e) { failures.set(i, e); }
+}
+}
+if (failures.size) {
+for (let k = 0; k < failures.size; k++) {
+try { await ctx.db.refundAi(day, provider, 0, estPer); } catch (_) {}
+}
+const e = failures.values().next().value;
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160),
+failed: failures.size, total: items.length,
 upstream_status: Number(e && e.status) || 0, retryable: !!(e && e.retryable),
 provider, server: ctx.server}, 500);
 }
@@ -901,7 +964,8 @@ try {
 if (route === "features/health" && request.method === "GET") {
 let db = false;
 try { db = await ctx.db.ping();} catch (e) { db = false;}
-return json({ ok: true, server: ctx.server, db, features: FEATURES,
+return json({ ok: true, server: ctx.server, db, features: FEATURES, sec: 2,
+gradeIpDailyLimit: fGradeLimits(ctx, "doubao").ipCap, lbDayCap: LB_DAY_CAP,
 admin: !!String(ctx.getEnv("REPLICATE_SECRET") || "")});
 }
 if (route === "features/leaderboard" && request.method === "GET") return await fLeaderboardGet(ctx, request);

@@ -319,15 +319,33 @@ export async function onRequest(context) {
     if (!(await rateLimit(env, "ip:" + ip, 120))) return json({ error: "rate limited" }, 429);
     const items = Array.isArray(body?.items) ? body.items.slice(0, 8) : [];
     if (!items.length) return json({ error: "no items" }, 400);
+    // 智谱降并发防 429 整批陪葬（与 features 打分同口径）：智谱并发 2 错峰，
+    // 其余 6；第一轮失败组串行补打一轮，仍失败才整批报错。选定只用那家不换家。
     const grades = new Array(items.length);
+    const failures = new Map();
     let next = 0;
     async function worker() {
       while (next < items.length) {
         const i = next++;
-        grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env);
+        try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); }
+        catch (e) { failures.set(i, e); }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(items.length, 6) }, () => worker()));
+    const concurrency = requested === "zhipu" ? 2 : 6;
+    await Promise.all(Array.from({ length: Math.min(items.length, concurrency) }, async (_, w) => {
+      if (requested === "zhipu" && w > 0) await new Promise((r) => setTimeout(r, 400 * w));
+      await worker();
+    }));
+    if (failures.size) {
+      const retryIdx = [...failures.keys()];
+      failures.clear();
+      for (const i of retryIdx) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); }
+        catch (e) { failures.set(i, e); }
+      }
+    }
+    if (failures.size) throw failures.values().next().value;
     const providers = [...new Set(grades.map((g) => g.provider))];
     const provider = providers.length === 1 ? providers[0] : grades[0].provider;
     return json({

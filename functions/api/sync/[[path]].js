@@ -133,9 +133,16 @@ function clampTs(ts) {
 }
 function validVersion(v, fallback) {
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 1 || n > 1000000000) return fallback;
+  // 上限收紧到 100 万：version 每改一次资料/密码 +1，正常用一辈子到不了；
+  // 旧上限 10 亿让抢注号能把 version 顶到天文数字，互备传播后主人改密永远 version-conflict。
+  if (!Number.isInteger(n) || n < 1 || n > 1000000) return fallback;
   return n;
 }
+// 快照 rev 防投毒口径：rev 每同步变更 +1。极大 rev 毒快照会让主人正常 rev 永远
+// stale/conflict、进度被毒数据顶死，互备还会按 rev 大者胜把毒传播三台。
+const MAX_REV = 10000000;        // 已验证账号 rev 硬上限
+const MAX_REV_UNVERIFIED = 100000; // 未验证（抢注/旧客户端 heal）首推 rev 上限
+const MAX_REV_JUMP = 1000000;    // 单次推送 rev 相对本台已有快照的最大跳变
 
 // ---------- 自有令牌（HMAC-SHA256）----------
 // 格式 v1.<base64url(payload)>.<base64url(sig)>，payload={sub,iat,exp,ver,epoch,srv}
@@ -326,7 +333,11 @@ async function handleRegister(ctx, request) {
   }
   profile._tokenEpoch = 0;
   if (aVerified) profile._auth = "a"; else profile._unverified = 1;
-  const rec = { username: username, salt: cred.salt, hash: cred.hash, profile: profile, updated_at: ts, version: version };
+  // 未验证建号 version 钳到 1000 内：抢注号把 version 顶高会经互备传播，
+  // 主人接管/改密被迫从极大 version 起步。已验证 heal 带真实 version 不受影响，
+  // 未验证旧客户端 version 本就个位数，钳制无感。
+  const rec = { username: username, salt: cred.salt, hash: cred.hash, profile: profile, updated_at: ts,
+                version: aVerified ? version : Math.min(version, 1000) };
 
   let existing = await ctx.store.getAccount(username);
   if (!existing) {
@@ -380,7 +391,10 @@ async function handleRegister(ctx, request) {
     else if (existing.profile && existing.profile._auth) nextProfile._auth = existing.profile._auth;
     const upd = { username: username, salt: existing.salt, hash: existing.hash,
                   profile: nextProfile,
-                  updated_at: ts, version: Math.max(version, existing.version + (aVerified && wasUnverified ? 1 : 0)) };
+                  updated_at: ts,
+                  // version 跳变钳制：同凭据补写正常只 +1，跳变过大按 existing+1000 封顶防顶版投毒
+                  version: Math.min(Math.max(version, existing.version + (aVerified && wasUnverified ? 1 : 0)),
+                                    existing.version + 1000) };
     if (upd.version > existing.version && await ctx.store.updateAccount(upd)) cur = upd;
     else if (upd.version > existing.version) cur = (await ctx.store.getAccount(username)) || existing;
   }
@@ -554,6 +568,11 @@ function requireReplicate(ctx, request) {
 // 返回 {applied, deduped, stale, cur}，replicate 与 admin/import 共用，保证幂等口径一致。
 async function applyAccountRecord(ctx, rec) {
   const cur = await ctx.store.getAccount(rec.username);
+  // 防投毒传播：未验证记录不许以极大 version 覆盖已验证记录（抢注号经互备扩散）。
+  // 正常互备里未验证记录 version 只比已验证高个位数（heal/改密），+1000 余量足够。
+  if (cur && !(cur.profile && cur.profile._unverified) &&
+      rec.profile && rec.profile._unverified && rec.version > cur.version + 1000)
+    return { applied: false, deduped: false, stale: true, cur: cur };
   if (!cur) {
     if (await ctx.store.insertAccount(rec)) return { applied: true, created: true, deduped: false, stale: false, cur: rec };
   } else if (rec.version > cur.version ||
@@ -638,6 +657,11 @@ async function handleAdminImport(ctx, request) {
     if (!username || typeof item.hash !== "string" || !item.hash ||
         !item.data || typeof item.data !== "object" || Array.isArray(item.data) ||
         JSON.stringify(item.data).length > MAX_PUSH_BYTES) { out.snapshots.rejected++; continue; }
+    // 毒快照不互备传播：未验证期快照（_dzUv）与极大 rev 快照一律拒导入，
+    // 只留在来源台，主人已验证 push 覆盖后新快照无标、互备自然恢复传播。
+    if (item.data._dzUv || (Number.isInteger(item.data.rev) && item.data.rev > MAX_REV)) {
+      out.snapshots.rejected++; continue;
+    }
     const ts = clampTs(item.updated_at || item.ts);
     const cur = await ctx.store.getSnapshot(username);
     if (cur && (cur.updated_at > ts ||
@@ -651,6 +675,24 @@ async function handleAdminImport(ctx, request) {
   }
   return json({ ok: true, server: ctx.server, applied: out.accounts.applied + out.snapshots.applied,
                 accounts: out.accounts, snapshots: out.snapshots });
+}
+
+// 管理员查账号版本（密保重置三台一致用）：A 的 reset-password 传播新凭据前先问
+// B/C 当前 version/epoch，取三台最大 +1 再写，避免 A 的 version 比 B/C 旧时
+// replicate 被当 stale 丢弃、三台密码不一致。只回版本号，不回盐/哈希/profile。
+async function handleAdminAccountVersion(ctx, request) {
+  const denied = requireReplicate(ctx, request);
+  if (denied) return denied;
+  const r = await readJson(request, MAX_AUTH_BYTES);
+  if (r.error) return json({ ok: false, error: r.error }, r.status);
+  const username = normUsername((r.body || {}).username);
+  if (!username) return json({ ok: false, error: "bad-username" }, 400);
+  const cur = await ctx.store.getAccount(username);
+  if (!cur) return json({ ok: true, server: ctx.server, username: username, exists: false, version: 0, epoch: 0 });
+  return json({ ok: true, server: ctx.server, username: username, exists: true,
+                version: cur.version, epoch: epochOf(cur),
+                unverified: !!(cur.profile && cur.profile._unverified),
+                updated_at: cur.updated_at });
 }
 
 async function handleProfile(ctx, request) {
@@ -710,10 +752,28 @@ async function handlePush(ctx, request) {
   // CAS：快照带 rev 时以 rev 为准，旧 rev 不覆盖新数据（两设备竞态/旧包补写）；
   // 同 rev 不同 hash 先到为准并回 conflict，客户端 reconcile 合并后 rev+1 再推。
   // 无 rev 的旧包退回 ts 只进不退。stale/conflict 仍回 ack，客户端不无限重试。
+  // 防投毒（2026-12-29）：极大 rev / rev 异常跳变直接 conflict 不落库；
+  // 未验证账号推的快照打 _dzUv 标（服务端注入、客户端自带会被剥掉重打），
+  // 互备不传播带标快照；主人已验证后带标毒快照不挡覆盖、pull 也不回毒数据。
   const inRev = Number.isInteger(body.data.rev) && body.data.rev >= 0 ? body.data.rev : null;
-  if (inRev !== null) {
-    const curSnap = await ctx.store.getSnapshot(user.username);
+  const curSnap0 = await ctx.store.getSnapshot(user.username);
+  const curPoison = !!(curSnap0 && curSnap0.data && curSnap0.data._dzUv);
+  const revCap = user.unverified ? MAX_REV_UNVERIFIED : MAX_REV;
+  if (inRev !== null && inRev > revCap)
+    return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
+                  ack: ackOf(ctx, eventId, body.hash, ts,
+                    { applied: false, deduped: false, stale: true, conflict: true,
+                      reason: "rev-too-large",
+                      rev: curSnap0 && curSnap0.data && Number.isInteger(curSnap0.data.rev) && !curPoison
+                        ? curSnap0.data.rev : 0 }) });
+  if (inRev !== null && !(curPoison && !user.unverified)) {
+    const curSnap = curSnap0;
     const curRev = curSnap && curSnap.data && Number.isInteger(curSnap.data.rev) ? curSnap.data.rev : null;
+    if (curRev !== null && inRev > curRev + MAX_REV_JUMP)
+      return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
+                    ack: ackOf(ctx, eventId, body.hash, ts,
+                      { applied: false, deduped: false, stale: true, conflict: true,
+                        reason: "rev-jump", rev: curRev }) });
     if (curRev !== null && inRev < curRev)
       return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
                     ack: ackOf(ctx, eventId, body.hash, ts,
@@ -727,13 +787,26 @@ async function handlePush(ctx, request) {
                     ack: ackOf(ctx, eventId, body.hash, ts,
                       { applied: false, deduped: true, stale: false, rev: curRev }) });
   }
+  // 未验证推送不许覆盖已验证快照（无 rev 旧包也一样）：带标毒快照可被未验证者
+  // 自己更新（旧客户端 heal 正常同步），无标快照只能已验证者写。
+  if (user.unverified && curSnap0 && !curPoison)
+    return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
+                  ack: ackOf(ctx, eventId, body.hash, ts,
+                    { applied: false, deduped: false, stale: true, conflict: true, reason: "unverified-over-verified" }) });
   let deduped = false;
   if (eventId) {
     const acks = (body.acks && typeof body.acks === "object") ? JSON.stringify(body.acks).slice(0, 4096) : null;
     deduped = !(await ctx.store.insertEvent(
       { id: eventId, username: user.username, hash: body.hash, ts: ts, acks: acks, created_at: Date.now() }));
   }
-  const applied = await ctx.store.upsertSnapshot(user.username, body.hash, body.data, ts);
+  // 落库副本打标/剥标：未验证推入标 _dzUv=1（互备拒传播、主人验证后可覆盖）；
+  // 已验证推入剥掉客户端可能自带的 _dzUv，防止把正常快照伪装成毒快照被互备丢弃。
+  const storeData = Object.assign({}, body.data);
+  if (user.unverified) storeData._dzUv = 1; else delete storeData._dzUv;
+  // 已验证覆盖毒快照时 ts 可能比毒快照旧（毒 ts 被顶到未来 5 分钟内），upsert 按 ts
+  // 只进不退会挡住覆盖；此时把 ts 抬到毒快照 ts 保证覆盖成功。
+  const storeTs = curPoison && !user.unverified && curSnap0 ? Math.max(ts, curSnap0.updated_at) : ts;
+  const applied = await ctx.store.upsertSnapshot(user.username, body.hash, storeData, storeTs);
   return json({ ok: true, server: ctx.server, username: user.username, hash: body.hash, via: user.via,
                 ack: ackOf(ctx, eventId, body.hash, ts, { applied: applied, deduped: deduped, stale: !applied }) });
 }
@@ -743,6 +816,10 @@ async function handlePull(ctx, request) {
   if (!user) return json({ ok: false, error: "unauthorized" }, 401);
   const row = await ctx.store.getSnapshot(user.username);
   if (!row) return json({ ok: true, server: ctx.server, username: user.username, empty: true, via: user.via });
+  // 毒快照隔离：未验证期写入的快照，主人已验证后 pull 当空处理，绝不把抢注者
+  // 数据合并进主人进度；主人随后 push 正常数据即可覆盖（push 侧已放行）。
+  if (row.data && row.data._dzUv && !user.unverified)
+    return json({ ok: true, server: ctx.server, username: user.username, empty: true, via: user.via, poisoned: true });
   return json({ ok: true, server: ctx.server, username: user.username, hash: row.hash,
                 updated_at: row.updated_at, data: row.data, via: user.via });
 }
@@ -759,8 +836,9 @@ async function handle(ctx, request, route) {
   try {
     if (route === "health") {
       const h = await ctx.store.health();
-      return json({ ok: true, server: ctx.server, db: h.db, protocol: 2, sec: 1,
-        caps: { logout: true, registerA: true, loginAHeal: true, pushCas: true },
+      return json({ ok: true, server: ctx.server, db: h.db, protocol: 2, sec: 2,
+        caps: { logout: true, registerA: true, loginAHeal: true, pushCas: true,
+                poisonGuard: true, accountVersion: true },
         auth: { ownAccounts: h.accounts, token: !!ctx.env("TOKEN_SECRET"),
                 aToken: !!ctx.env("SB_ANON_KEY"), replicate: !!ctx.env("REPLICATE_SECRET"),
                 admin: !!ctx.env("REPLICATE_SECRET") } });
@@ -774,6 +852,7 @@ async function handle(ctx, request, route) {
     if (route === "replicate" && request.method === "POST") return await handleReplicate(ctx, request);
     if (route === "admin/export" && request.method === "GET") return await handleAdminExport(ctx, request);
     if (route === "admin/import" && request.method === "POST") return await handleAdminImport(ctx, request);
+    if (route === "admin/account-version" && request.method === "POST") return await handleAdminAccountVersion(ctx, request);
     if (route === "profile" && request.method === "POST") return await handleProfile(ctx, request);
     if (route === "account" && request.method === "GET") return await handleAccount(ctx, request);
     if (route === "push" && request.method === "POST") return await handlePush(ctx, request);

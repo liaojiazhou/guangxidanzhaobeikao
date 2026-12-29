@@ -101,7 +101,10 @@ function mergeKind(stores, keyOf, scoreOf, equalOf, mergeOf) {
 export function mergeAccounts(stores) {
   return mergeKind(stores,
     (r) => r.username,
-    (r) => [Number(r.version) || 0, toMs(r.updated_at), canonical(r)],
+    // 已验证记录优先于未验证：抢注号在 B/C 建的未验证记录 version 顶再高，
+    // 也不能盖过 A 的已验证记录传播三台；全未验证时仍按 version 收敛（旧客户端 heal）。
+    (r) => [(r.profile && r.profile._unverified) ? 0 : 1,
+            Number(r.version) || 0, toMs(r.updated_at), canonical(r)],
     (cur, win) => cur.version === win.version && toMs(cur.updated_at) === toMs(win.updated_at) &&
       cur.salt === win.salt && cur.hash === win.hash &&
       canonical(cur.profile || {}) === canonical(win.profile || {}));
@@ -109,8 +112,11 @@ export function mergeAccounts(stores) {
 export function mergeSnapshots(stores) {
   const rev = (r) => Number(r.data && r.data.rev) || 0;
   return mergeKind(stores,
-    // __guest__ 是 B/C 保留名、admin/import 必拒，纳入合并会每轮报待补永不收敛；游客快照不互备
-    (r) => (r.username === "__guest__" ? null : r.username),
+    // __guest__ 是 B/C 保留名、admin/import 必拒，纳入合并会每轮报待补永不收敛；游客快照不互备。
+    // 毒快照（未验证期 _dzUv / rev>1000万）同样排除：不当赢家、不传播；
+    // 其它台有正常快照时赢家会回写覆盖毒快照那台，全部是毒则原地不动等主人覆盖。
+    (r) => (r.username === "__guest__" || (r.data && r.data._dzUv) || rev(r) > 10000000
+      ? null : r.username),
     (r) => [rev(r), toMs(r.updated_at), String(r.hash || "")],
     (cur, win) => rev(cur) === rev(win) && toMs(cur.updated_at) === toMs(win.updated_at) &&
       canonical(cur.data) === canonical(win.data));
@@ -121,7 +127,14 @@ export function mergeLeaderboard(stores) {
     (r) => [toMs(r.updated_at), Number(r.total) || 0, Number(r.correct) || 0, canonical(r)],
     (cur, win) => toMs(cur.updated_at) === toMs(win.updated_at) &&
       Number(cur.total) === Number(win.total) && Number(cur.correct) === Number(win.correct) &&
-      String(cur.account || "").slice(0, 64) === String(win.account || "").slice(0, 64));
+      String(cur.account || "").slice(0, 64) === String(win.account || "").slice(0, 64),
+    // 赢家 total/correct 钳到单日上限 1000（与 B/C 上报、A 触发器同口径），
+    // 历史被刷到 5000 的行互备时顺手压回，不再三台传播高分。
+    (winner) => {
+      const total = winner.day === "1970-01-01" ? 0
+        : Math.max(0, Math.min(1000, Number(winner.total) || 0));
+      return { ...winner, total, correct: Math.min(total, Math.max(0, Number(winner.correct) || 0)) };
+    });
 }
 export function mergeFeedback(stores) {
   return mergeKind(stores,
@@ -157,7 +170,7 @@ function mergeStats(stores, keyField) {
         const f = toMs(r.first_seen);
         if (f && (!first || f < first)) first = f;
       }
-      return { ...winner, visits, first_seen: first || toMs(winner.updated_at) };
+      return { ...winner, visits: Math.min(1000000, visits), first_seen: first || toMs(winner.updated_at) };
     });
 }
 export const mergeUserIp = (stores) => mergeStats(stores, "account");
