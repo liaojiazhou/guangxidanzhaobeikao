@@ -238,7 +238,7 @@ function makeFeaturesDbB(DB) {
 // AI 密钥只读环境变量：豆包 DOUBAO_API_KEY || ARK_API_KEY（Cloudflare 旧 grade.js 同口径，
 // Secret 名为 ARK_API_KEY），其余 ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
 
-const FEATURES = ["leaderboard", "feedback", "stats", "grade"];
+const FEATURES = ["leaderboard", "feedback", "stats", "grade", "fuli-key"];
 const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8-nvfp8"};
 const BAILU_MODELS = ["bailu-auto", "bailu-2.7-free", "bailu-2.8", "bailu-2.8-free", "bailu-2.8-lite", "bailu-2.8-nvfp8"];
 const LB_SEP = "\u0001";
@@ -959,6 +959,20 @@ return json({ ok: true, server: ctx.server,
 applied: F_EXPORT_KINDS.reduce((a, k) => a + out[k].applied, 0), ...out });
 }
 
+// GET features/fuli-key：AI福利站直连打分领密钥（2026-12-30 小川定不走服务器转发）。
+// 仅登录用户（游客/令牌无效 401）；密钥只读环境变量 FULI_API_KEY（福利站专用密钥、
+// 日限额$20，被扒刷到限额自动停），不进仓库。模型 FULI_MODEL 可覆盖，默认 gpt-6.2-sol。
+// 客户端拿到后直连 https://apifuli.com/v1 打分，服务器不转发、不占打分额度计数。
+async function fFuliKeyGet(ctx, request) {
+const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
+if (!user || user.unverified) return json({ ok: false, error: "unauthorized", reason: "login-required", server: ctx.server}, 401);
+const key = String(ctx.getEnv("FULI_API_KEY") || "").trim();
+if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider: "fuli", server: ctx.server}, 503);
+const model = fClean(ctx.getEnv("FULI_MODEL"), 80) || "gpt-6.2-sol";
+return json({ ok: true, server: ctx.server, provider: "fuli",
+config: { date: fTodaySH(), baseUrl: "https://apifuli.com/v1", model, key }});
+}
+
 async function handleFeatures(ctx, request, route) {
 try {
 if (route === "features/health" && request.method === "GET") {
@@ -966,6 +980,7 @@ let db = false;
 try { db = await ctx.db.ping();} catch (e) { db = false;}
 return json({ ok: true, server: ctx.server, db, features: FEATURES, sec: 2,
 gradeIpDailyLimit: fGradeLimits(ctx, "doubao").ipCap, lbDayCap: LB_DAY_CAP,
+fuliConfigured: !!String(ctx.getEnv("FULI_API_KEY") || "").trim(),
 admin: !!String(ctx.getEnv("REPLICATE_SECRET") || "")});
 }
 if (route === "features/leaderboard" && request.method === "GET") return await fLeaderboardGet(ctx, request);
@@ -981,6 +996,7 @@ if (route === "features/stats" && request.method === "POST") return await fStats
 if (route === "features/stats/list" && (request.method === "GET" || request.method === "POST"))
 return await fStatsList(ctx, request);
 if (route === "features/grade" && request.method === "POST") return await fGradePost(ctx, request);
+if (route === "features/fuli-key" && request.method === "GET") return await fFuliKeyGet(ctx, request);
 if (route === "features/admin/export" && request.method === "GET") return await fAdminExport(ctx, request);
 if (route === "features/admin/import" && request.method === "POST") return await fAdminImport(ctx, request);
 return json({ ok: false, error: "not-found"}, 404);
