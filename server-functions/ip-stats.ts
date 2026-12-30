@@ -15,16 +15,34 @@ function clean(v: unknown, max: number) { return String(v ?? "").replace(/[<>\u0
 function cleanText(v: unknown, max: number) { return String(v ?? "").replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max); }
 // IP 只认平台请求头，不信任客户端自报 IP（可任意伪造，会污染统计与反馈限流）。
 // 实测 Supabase Edge 请求头能拿到真实 IP（2026-12-23 heartbeat 传非法自报 IP 仍成功）。
-// region/isp 仍是客户端自报、仅作展示，不作安全判断。x-forwarded-for 首段理论上可被
-// 客户端预置伪造（取决于平台是否覆盖），故 cf-connecting-ip 优先，残余风险见部署说明。
+// region/isp 仍是客户端自报、仅作展示，不作安全判断。口径与 reset-password 一致：
+// cf-connecting-ip 优先（CF 写入伪造不了），否则 x-forwarded-for 最后一段
+// （最近代理追加的真实地址；首段可被客户端预置伪造，旧版取首段可伪造统计 IP）。
 function reqIp(req: Request) {
+  const xff = (req.headers.get("x-forwarded-for") || "").split(",").map((s) => s.trim()).filter(Boolean);
   const cands = [
     req.headers.get("cf-connecting-ip") || "",
-    (req.headers.get("x-forwarded-for") || "").split(",")[0],
+    xff.length ? xff[xff.length - 1] : "",
     req.headers.get("x-real-ip") || "",
   ];
   for (const c of cands) { const ip = clean(c, 45); if (/^[0-9A-Fa-f:.]+$/.test(ip) && ip.length >= 3) return ip; }
   return "";
+}
+// 新游客限量计数前缀：IPv6 按 /64（同网段轮换后缀算同一来源），IPv4 全址。
+function ipPrefix(ip: string) {
+  if (!ip.includes(":")) return ip;
+  return ip.toLowerCase().split(":").slice(0, 4).join(":") + ":";
+}
+const appVer = (v: unknown) => /^[0-9A-Za-z.\-]{1,20}$/.test(String(v || "")) ? String(v) : "";
+// 统计污染防护：同 IP（v6 同 /64）24 小时最多新建 100 个游客行，防轮换
+// visitor_id 灌爆游客表挤掉真人；已有行更新不受限。查不到表时放行不拖垮上报。
+async function guestFlood(sb: any, ip: string) {
+  try {
+    const since = new Date(Date.now() - 24 * 3600e3).toISOString();
+    const { count } = await sb.from("visitor_ip").select("visitor_hash", { count: "exact", head: true })
+      .like("ip", ipPrefix(ip) + "%").gte("first_seen", since);
+    return (count || 0) >= 100;
+  } catch { return false; }
 }
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -41,13 +59,16 @@ Deno.serve(async (req) => {
       const visitorHash = await sha256(visitorId);
       const now = new Date().toISOString();
       const platform = body.platform === "app" ? "app" : "web";
-      const region = clean(body.region, 80), isp = clean(body.isp, 80), device = clean(body.device, 120), appVersion = clean(body.app_version, 20);
+      const region = clean(body.region, 80), isp = clean(body.isp, 80), device = clean(body.device, 120), appVersion = appVer(body.app_version);
       const uname = String(body.username || "").trim();
       const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-      if (uname && token && /^[A-Za-z0-9_]{3,16}$/.test(uname)) {
+      if (uname && token && /^[A-Za-z0-9_]{2,16}$/.test(uname)) {
         const { data: { user } } = await sb.auth.getUser(token);
         if (user && user.email === `${uname}@danzhao.local`) {
           const { data: oldU } = await sb.from("user_ip").select("region,isp,display_name,visits,first_seen,updated_at").eq("account", uname).maybeSingle();
+          // 心跳节流：客户端 45 秒一次，15 秒内重复不落库防刷写
+          if (oldU?.updated_at && Date.now() - new Date(oldU.updated_at).getTime() < 15000)
+            return json({ ok: true, online: true, throttled: true });
           const gapU = oldU?.updated_at ? Date.now() - new Date(oldU.updated_at).getTime() : Infinity;
           const rowU: any = {
             account: uname, display_name: clean(body.display_name, 40) || oldU?.display_name || uname,
@@ -62,6 +83,9 @@ Deno.serve(async (req) => {
       }
       const { data: old } = await sb.from("visitor_ip")
         .select("visits,first_seen,updated_at,region,isp").eq("visitor_hash", visitorHash).maybeSingle();
+      if (old?.updated_at && Date.now() - new Date(old.updated_at).getTime() < 15000)
+        return json({ ok: true, online: true, throttled: true });
+      if (!old && await guestFlood(sb, ip)) return json({ error: "too-many-visitors" }, 429);
       const gap = old?.updated_at ? Date.now() - new Date(old.updated_at).getTime() : Infinity;
       const { error: e } = await sb.from("visitor_ip").upsert({
         visitor_hash: visitorHash, ip,
@@ -80,14 +104,20 @@ Deno.serve(async (req) => {
       const visitorHash = await sha256(visitorId);
       const now = new Date().toISOString();
       const { data: old } = await sb.from("visitor_ip")
-        .select("visits,first_seen").eq("visitor_hash", visitorHash).maybeSingle();
+        .select("visits,first_seen,updated_at,region,isp").eq("visitor_hash", visitorHash).maybeSingle();
+      if (old?.updated_at && Date.now() - new Date(old.updated_at).getTime() < 5000)
+        return json({ ok: true, online: true, throttled: true });
+      if (!old && await guestFlood(sb, ip)) return json({ error: "too-many-visitors" }, 429);
+      // visits 与 heartbeat 同口径：距上次活跃超 30 分钟才 +1。
+      // 旧版 guest_report 每次调用无条件 +1，脚本循环调用即可把访问次数刷到天文数字。
+      const gapG = old?.updated_at ? Date.now() - new Date(old.updated_at).getTime() : Infinity;
       const { error: e } = await sb.from("visitor_ip").upsert({
         visitor_hash: visitorHash,
         ip,
-        region: clean(body.region, 80),
-        isp: clean(body.isp, 80),
-        platform: body.platform === "app" ? "app" : "web", device: clean(body.device, 120), app_version: clean(body.app_version, 20),
-        visits: Math.min(1000000, Number(old?.visits || 0) + 1),
+        region: clean(body.region, 80) || old?.region || "",
+        isp: clean(body.isp, 80) || old?.isp || "",
+        platform: body.platform === "app" ? "app" : "web", device: clean(body.device, 120), app_version: appVer(body.app_version),
+        visits: Math.min(1000000, Number(old?.visits || 0) + (gapG > 30 * 60 * 1000 ? 1 : 0)),
         first_seen: old?.first_seen || now,
         updated_at: now,
       }, { onConflict: "visitor_hash" });
@@ -98,7 +128,7 @@ Deno.serve(async (req) => {
       // 反馈仅登录：必须带本人 A 令牌且与 username 一致，匿名/伪造一律 401 不落库
       const fbUname = String(body.username || "").trim();
       const fbToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-      if (!fbUname || !fbToken || !/^[A-Za-z0-9_]{3,16}$/.test(fbUname))
+      if (!fbUname || !fbToken || !/^[A-Za-z0-9_]{2,16}$/.test(fbUname))
         return json({ ok: false, error: "unauthorized", reason: "login-required" }, 401);
       const { data: { user: fbUser } } = await sb.auth.getUser(fbToken);
       if (!fbUser || fbUser.email !== `${fbUname}@danzhao.local`)
@@ -123,15 +153,24 @@ Deno.serve(async (req) => {
       if (content.length < 2) return json({ error: "请先写一下问题" }, 400);
       const category = ["问题", "建议", "题目错误", "其他"].includes(body.category) ? body.category : "问题";
       const visitorHash = await sha256(visitorId);
+      // 重复先判：断网重试不占限流
+      const { data: dupRow } = await sb.from("feedback").select("client_id")
+        .eq("client_id", clientId).maybeSingle();
+      if (dupRow) return json({ ok: true, duplicate: true });
       const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      // 限流三维度（2026-12-30 补账号维度）：visitor 5 / 账号 5 / IP 20（10 分钟），
+      // 轮换 visitor_id 或换 IP 都绕不过账号桶。
       const { count } = await sb.from("feedback").select("id", { count: "exact", head: true })
         .eq("visitor_hash", visitorHash).gte("created_at", since);
       if ((count || 0) >= 5) return json({ error: "提交太频繁了，请等一会儿再试" }, 429);
+      const { count: acctCount } = await sb.from("feedback").select("id", { count: "exact", head: true })
+        .eq("account", fbUname).gte("created_at", since);
+      if ((acctCount || 0) >= 5) return json({ error: "提交太频繁了，请等一会儿再试" }, 429);
       const fbIp = reqIp(req);
       if (fbIp) {
         const { count: ipCount } = await sb.from("feedback").select("id", { count: "exact", head: true })
           .eq("ip", fbIp).gte("created_at", since);
-        if ((ipCount || 0) >= 10) return json({ error: "当前网络提交太频繁了，请等一会儿再试" }, 429);
+        if ((ipCount || 0) >= 20) return json({ error: "当前网络提交太频繁了，请等一会儿再试" }, 429);
       }
       const account = fbUname, displayName = clean(body.display_name, 40) || fbUname;
       const { error: e } = await sb.from("feedback").insert({
@@ -139,7 +178,7 @@ Deno.serve(async (req) => {
         contact: clean(body.contact, 50), account, display_name: displayName,
         visitor_hash: visitorHash,
         platform: body.platform === "app" ? "app" : "web",
-        app_version: clean(body.app_version, 20),
+        app_version: appVer(body.app_version),
         ip: reqIp(req), region: clean(body.region, 80),
       });
       if (e && e.code === "23505") return json({ ok: true, duplicate: true });
@@ -147,7 +186,7 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
     const username = String(body.username || "").trim();
-    if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) return json({ error: "账号格式不对" }, 400);
+    if (!/^[A-Za-z0-9_]{2,16}$/.test(username)) return json({ error: "账号格式不对" }, 400);
     const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
     if (!token) return json({ error: "请先登录" }, 401);
     const { data: { user }, error } = await sb.auth.getUser(token);
@@ -157,6 +196,8 @@ Deno.serve(async (req) => {
       if (!ip) return json({ error: "IP 格式不对" }, 400);
       const nowR = new Date().toISOString();
       const { data: oldR } = await sb.from("user_ip").select("visits,first_seen,updated_at").eq("account", username).maybeSingle();
+      if (oldR?.updated_at && Date.now() - new Date(oldR.updated_at).getTime() < 5000)
+        return json({ ok: true, throttled: true });
       const gapR = oldR?.updated_at ? Date.now() - new Date(oldR.updated_at).getTime() : Infinity;
       const rowR: any = {
         account: username,
@@ -164,7 +205,7 @@ Deno.serve(async (req) => {
         ip,
         region: clean(body.region, 80),
         isp: clean(body.isp, 80),
-        platform: body.platform === "app" ? "app" : "web", device: clean(body.device, 120), app_version: clean(body.app_version, 20),
+        platform: body.platform === "app" ? "app" : "web", device: clean(body.device, 120), app_version: appVer(body.app_version),
         visitor_hash: /^[A-Za-z0-9_-]{16,64}$/.test(String(body.visitor_id || "")) ? await sha256(String(body.visitor_id)) : "",
         updated_at: nowR,
         visits: Math.min(1000000, Number(oldR?.visits || 0) + (gapR > 30 * 60 * 1000 ? 1 : 0)),
