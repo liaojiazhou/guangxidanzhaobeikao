@@ -88,14 +88,17 @@ const email = String(u?.email || "");
 if (!email.endsWith("@danzhao.local")) return null;
 return { username: email.split("@")[0], token, via: "A"};
 }
-async function rateLimitIp(env, ip) {
-if (!env.DB) return true; // 无 DB 时靠 ip-stats 内部按 visitor 限流兜底，不阻断反馈
+// 限流三维度（2026-12-30）：IP 20 条/10 分钟、账号 5 条/10 分钟（feedback_rate
+// 表 ip 列复用存桶键，账号桶加 u: 前缀）；visitor 维度由 features/ip-stats 同表计数。
+// 旧版只有 IP 5 条：换 IP 即绕、且学校 NAT 共用 IP 误伤真人。
+async function rateLimitBucket(env, bucket, limit) {
+if (!env.DB) return true; // 无 DB 时靠 ip-stats 内部限流兜底，不阻断反馈
 const win = Math.floor(Date.now() / 600e3); // 10 分钟窗口
 await env.DB.prepare("CREATE TABLE IF NOT EXISTS feedback_rate(ip TEXT, win INTEGER, calls INTEGER, PRIMARY KEY(ip,win))").run();
 const r = await env.DB.prepare(
 "INSERT INTO feedback_rate(ip,win,calls) VALUES(?,?,1) " +
-"ON CONFLICT(ip,win) DO UPDATE SET calls=calls+1 WHERE feedback_rate.calls<5 RETURNING calls"
-).bind(ip, win).first();
+"ON CONFLICT(ip,win) DO UPDATE SET calls=calls+1 WHERE feedback_rate.calls<? RETURNING calls"
+).bind(bucket, win, limit).first();
 return!!r;
 }
 // 附图校验与 B/C features 同口径：非法返回 null
@@ -188,7 +191,6 @@ if (request.method!== "POST") return json({ error: "method not allowed"}, 405);
 const user = await verifyLogin(request, env);
 if (!user) return json({ ok: false, error: "unauthorized", reason: "login-required"}, 401);
 const ip = request.headers.get("cf-connecting-ip") || "unknown";
-if (!(await rateLimitIp(env, ip))) return json({ error: "提交太频繁了，请等一会儿再试"}, 429);
 const body = await request.json().catch(() => null);
 if (!body) return json({ error: "bad json"}, 400);
 const item = {
@@ -207,6 +209,17 @@ if (!/^[A-Za-z0-9_-]{16,64}$/.test(item.visitor_id)) return json({ error: "游�
 if (item.content.length < 2) return json({ error: "请先写一下问题"}, 400);
 const images = feedbackImages(body.images);
 if (images === null) return json({ ok: false, error: "bad-images"}, 400);
+// 重复先判（断网重试不占限流），再按 IP+账号限流
+if (env.DB) {
+try {
+const dupRow = await env.DB.prepare("SELECT client_id FROM feedback WHERE client_id=?")
+.bind(item.client_id).first();
+if (dupRow) return json({ ok: true, duplicate: true, email: "duplicate"});
+} catch {}
+}
+if (!(await rateLimitBucket(env, "ip:" + ip, 20)) ||
+    !(await rateLimitBucket(env, "u:" + user.username, 5)))
+return json({ error: "提交太频繁了，请等一会儿再试"}, 429);
 // B 台 D1 存一份（含图片，与 B/C 双写同表同 client_id 去重）
 let duplicate = false, stored = false;
 if (env.DB) {

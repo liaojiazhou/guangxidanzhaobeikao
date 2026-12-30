@@ -14,7 +14,7 @@ export default {
     const url = new URL(request.url);
     const route = ROUTES.find(([prefix]) => url.pathname === prefix || url.pathname.startsWith(prefix + '/'));
     if (!route) {
-      return new Response('danzhao-proxy2 ok\n/b/* -> danzhao-beikao\n/c-sync/* -> Neon sync\n/c-features/* -> Neon features\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
+      return new Response('ok\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
     }
     const [prefix, upstream] = route;
     if (request.method === 'OPTIONS' && prefix !== '/b') {
@@ -27,6 +27,15 @@ export default {
     const target = upstream + rest + url.search;
     const headers = new Headers(request.headers);
     headers.delete('host');
+    // IP 防伪造（2026-12-30）：客户端自带的 x-danzhao-client-ip/x-forwarded-for/
+    // x-real-ip 一律删掉，x-danzhao-client-ip 只由本代理以 cf-connecting-ip
+    // （CF 写入、伪造不了）覆写。旧版全头透传，经 /c-features 直达 Neon 时
+    // 可伪造 IP 绕打分/领密钥/统计限流。
+    headers.delete('x-forwarded-for');
+    headers.delete('x-real-ip');
+    const cip = request.headers.get('cf-connecting-ip');
+    if (cip) headers.set('x-danzhao-client-ip', cip);
+    else headers.delete('x-danzhao-client-ip');
     const init = { method: request.method, headers, redirect: 'manual' };
     if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
     let resp;

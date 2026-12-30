@@ -230,10 +230,10 @@ async function verifyAPassword(ctx, username, password) {
 // C 经官网代理转发 x-danzhao-client-ip（代理以 cf-connecting-ip 覆写）；直连 Neon 伪造该头
 // 只能换自己的限流桶，账号维度全局上限兜底。
 function reqIp(request) {
+  // 2026-12-30 收紧：只认 cf-connecting-ip / 代理覆写的 x-danzhao-client-ip，
+  // 不再信可伪造的 x-forwarded-for/x-real-ip（曾可绕登录/注册 IP 限流）。
   const cands = [request.headers.get("cf-connecting-ip") || "",
-                 request.headers.get("x-danzhao-client-ip") || "",
-                 (request.headers.get("x-forwarded-for") || "").split(",")[0] || "",
-                 request.headers.get("x-real-ip") || ""];
+                 request.headers.get("x-danzhao-client-ip") || ""];
   for (const c of cands) {
     const ip = String(c).trim().slice(0, 45);
     if (/^[0-9A-Fa-f:.]+$/.test(ip) && ip.length >= 3) return ip;
@@ -836,12 +836,10 @@ async function handle(ctx, request, route) {
   try {
     if (route === "health") {
       const h = await ctx.store.health();
-      return json({ ok: true, server: ctx.server, db: h.db, protocol: 2, sec: 2,
-        caps: { logout: true, registerA: true, loginAHeal: true, pushCas: true,
-                poisonGuard: true, accountVersion: true },
-        auth: { ownAccounts: h.accounts, token: !!ctx.env("TOKEN_SECRET"),
-                aToken: !!ctx.env("SB_ANON_KEY"), replicate: !!ctx.env("REPLICATE_SECRET"),
-                admin: !!ctx.env("REPLICATE_SECRET") } });
+      // health 信息收敛（2026-12-30）：保留客户端依赖的 protocol 与
+      // auth.ownAccounts；caps/sec/各密钥是否配置不再公开探测。
+      return json({ ok: true, server: ctx.server, db: h.db, protocol: 2,
+        auth: { ownAccounts: h.accounts } });
     }
     if (!ctx.store.ready()) return json({ ok: false, error: "db-not-bound" }, 503);
     if (route === "register" && request.method === "POST") return await handleRegister(ctx, request);
