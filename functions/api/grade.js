@@ -19,7 +19,7 @@ const CORS = {
 };
 const json = (o, s = 200) =>
   new Response(JSON.stringify(o), { status: s, headers: { "Content-Type": "application/json", ...CORS } });
-const MODEL = { zhipu: "glm-4.7-flash", bailu: "bailu-2.8-nvfp8", doubao: "doubao-seed-evolving" };
+const MODEL = { zhipu: "glm-4.7-flash", bailu: "bailu-2.8", doubao: "doubao-seed-evolving" }; // 2026-12-31 nvfp8 上游挂起超时，默认切 bailu-2.8
 // 白鹿可选模型（测速/切换用）：请求带 model 时只认白名单。
 // 2026-12-18 实测单问：nvfp8 2.7s 最快（整组3问并行4-5s），2.8 10.1s，
 // 2.7-free 14.0s，auto 空返回失败，2.8-lite 503，2.8-free 模型不存在。故默认 nvfp8，失败切 2.8。

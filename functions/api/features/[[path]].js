@@ -247,7 +247,7 @@ function makeFeaturesDbB(DB) {
 // Secret 名为 ARK_API_KEY），其余 ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
 
 const FEATURES = ["leaderboard", "feedback", "stats", "grade", "fuli-key"];
-const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8-nvfp8"};
+const GRADE_MODELS = { zhipu: "glm-4.7-flash", doubao: "doubao-seed-evolving", bailu: "bailu-2.8"}; // 2026-12-31 nvfp8 上游挂起超时，默认切 bailu-2.8（实测出分），nvfp8 恢复后可切回
 const BAILU_MODELS = ["bailu-auto", "bailu-2.7-free", "bailu-2.8", "bailu-2.8-free", "bailu-2.8-lite", "bailu-2.8-nvfp8"];
 const LB_SEP = "\u0001";
 // 刷榜钳制（2026-12-29 收紧）：单日 total 上限 1000。原 5000 等于整库刷一遍还多，
