@@ -37,18 +37,25 @@ export default {
     if (cip) headers.set('x-danzhao-client-ip', cip);
     else headers.delete('x-danzhao-client-ip');
     const init = { method: request.method, headers, redirect: 'manual' };
-    if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
-    let resp;
-    try { resp = await fetch(target, init); } catch (e) {
-      return new Response(JSON.stringify({ ok: false, error: 'upstream fetch failed', retryable: true }),
-        { status: 500, headers: { 'Content-Type': 'application/json', ...CORS } });
-    }
+    // 请求体先缓冲（POST 都是小 JSON，同步上限 2MB）：流式 body 断连后无法重发，
+    // 缓冲后才能做下面的断连重试。
+    if (request.method !== 'GET' && request.method !== 'HEAD') init.body = await request.arrayBuffer();
+    // 入口间歇断连服务端兜底（2027-01-02）：上游连接重置/读体截断自动重试最多
+    // 3 次（300/900ms）。POST 均带 eventId 去重，重试不重复生效；拿到响应不再重试。
     // 缓冲完整响应体再回：透传流实测 IncompleteRead 截断 JSON，客户端无法按 error 切路。
-    // API 响应都是小 JSON；/b 的 index/app.apk 较大但缓冲可接受（app.apk 约400KB）。
-    let buf;
-    try { buf = await resp.arrayBuffer(); } catch (e) {
-      return new Response(JSON.stringify({ ok: false, error: 'upstream read failed', retryable: true }),
-        { status: 500, headers: { 'Content-Type': 'application/json', ...CORS } });
+    let resp, buf;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        resp = await fetch(target, init);
+        buf = await resp.arrayBuffer();
+        break;
+      } catch (e) {
+        if (attempt === 2) {
+          return new Response(JSON.stringify({ ok: false, error: 'upstream fetch failed', retryable: true }),
+            { status: 500, headers: { 'Content-Type': 'application/json', ...CORS } });
+        }
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 900));
+      }
     }
     const out = new Headers(resp.headers);
     out.delete('content-encoding');

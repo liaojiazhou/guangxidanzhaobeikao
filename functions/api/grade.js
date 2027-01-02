@@ -1,6 +1,9 @@
 // Cloudflare Pages Function: /api/grade AI打分近线路
 // 客户端 -> Cloudflare边缘 -> 智谱(国内)，不再绕新加坡Supabase。
-// 密钥只放Pages环境变量 ZHIPU_API_KEY / BAILU_API_KEY，不进仓库不进软件。
+// 密钥优先放Pages环境变量 ZHIPU_API_KEY / BAILU_API_KEY，不进仓库不进软件。
+// 每日轮换同步兜底（2027-01-02，与 features 同口径）：env 缺失或上游 401/403 时
+// 自动拉 daily.json 当日 zhipuRace/bailuRace 密钥重试，避免轮换删旧密钥后本路断。
+// race 密钥本就随题库下发客户端直连；打分仍仅登录、仍走本台限额。
 // 契约与Supabase grade-answer一致：{ping,provider} / {provider,items:[...]}
 // 返回 {grades,provider,model,fallback}。没配密钥时ping configured:false，客户端自动走旧线路。
 // 【2026-12-18 安全修复】打分（非 ping）必须带登录令牌 Authorization: Bearer <access_token>，
@@ -252,6 +255,32 @@ async function gradeItemModel(keys, item, subs, hasSketch, model) {
 }
 
 
+let raceCache = { at: 0, data: null };
+async function raceKey(env, provider) {
+  const now = Date.now();
+  if (!raceCache.data || now - raceCache.at > 5 * 60e3) {
+    let data = null;
+    for (const u of [String(env.RACE_CONFIG_URL || "").trim(),
+      "https://danzhao-beikao.pages.dev/daily.json",
+      "https://danzhao-proxy2.pages.dev/b/daily.json"].filter(Boolean)) {
+      try {
+        const r = await fetch(u, { headers: { "User-Agent": "danzhao-beikao-server/1.0 (Node.js)" } });
+        if (r.ok) { data = await r.json().catch(() => null); if (data) break; }
+      } catch {}
+    }
+    raceCache = { at: now, data: data || raceCache.data };
+  }
+  const race = raceCache.data?.[provider + "Race"];
+  if (!race || typeof race.key !== "string" || race.key.trim().length < 10) return "";
+  const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() + 8 * 3600e3 - 86400e3).toISOString().slice(0, 10);
+  if (race.date !== today && race.date !== yesterday) return "";
+  if (provider === "zhipu" && race.model !== MODEL.zhipu) return "";
+  if (provider === "bailu" && !BAILU_MODELS.includes(race.model)) return "";
+  const host = provider === "zhipu" ? "https://open.bigmodel.cn/" : "https://bailucode.com/";
+  if (!String(race.baseUrl || "").startsWith(host)) return "";
+  return race.key.trim();
+}
 const SUPABASE_URL = "https://koxqndylpugndcpoebgr.supabase.co";
 const ALLOWED_ORIGINS = ["https://danzhao-beikao.pages.dev"];
 function originOk(request, env) {
@@ -312,8 +341,10 @@ export async function onRequest(context) {
     const bailuModel = pickBailuModel(body?.model);
     if (body?.ping) {
       const provider = requested;
+      if (!keys[provider]) keys[provider] = await raceKey(env, provider);
       return json({ ok: true, pong: true, provider, model: provider === "bailu" ? bailuModel : MODEL[provider], configured: !!keys[provider], via: "cloudflare" });
     }
+    if (!keys[requested]) keys[requested] = await raceKey(env, requested);
     if (!keys[requested]) return json({ error: "no api key set" }, 500);
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
     // 小时限流按 provider 拆桶（2026-12-30）：一家刷满不连累另一家。
@@ -330,7 +361,18 @@ export async function onRequest(context) {
       while (next < items.length) {
         const i = next++;
         try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); }
-        catch (e) { failures.set(i, e); }
+        catch (e) {
+          // env 密钥被轮换删除/被封（401/403）：换当日 race 密钥重试一次
+          if ([401, 403].includes(Number(e?.status))) {
+            const rk = await raceKey(env, requested);
+            if (rk && rk !== keys[requested]) {
+              keys[requested] = rk;
+              try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); continue; }
+              catch (e2) { failures.set(i, e2); continue; }
+            }
+          }
+          failures.set(i, e);
+        }
       }
     }
     const concurrency = requested === "zhipu" ? 2 : 6;
@@ -344,7 +386,18 @@ export async function onRequest(context) {
       for (const i of retryIdx) {
         await new Promise((r) => setTimeout(r, 1500));
         try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); }
-        catch (e) { failures.set(i, e); }
+        catch (e) {
+          // env 密钥被轮换删除/被封（401/403）：换当日 race 密钥重试一次
+          if ([401, 403].includes(Number(e?.status))) {
+            const rk = await raceKey(env, requested);
+            if (rk && rk !== keys[requested]) {
+              keys[requested] = rk;
+              try { grades[i] = await gradeItem(keys, items[i], requested, bailuModel, env); continue; }
+              catch (e2) { failures.set(i, e2); continue; }
+            }
+          }
+          failures.set(i, e);
+        }
       }
     }
     if (failures.size) throw failures.values().next().value;

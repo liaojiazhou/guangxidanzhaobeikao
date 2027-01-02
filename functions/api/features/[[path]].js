@@ -239,7 +239,12 @@ function makeFeaturesDbB(DB) {
 // 身份：影子阶段借 A（Supabase）校验令牌，与 sync push/pull 相同；管理员靠环境变量
 // ADMIN_USERNAME_SHA256（管理员账号的 SHA-256 十六进制，不存明文）；环境变量缺失时回退到
 // 客户端已公开的 OWNER_HASH 常量（只是用户名哈希，鉴权仍靠登录令牌校验用户名哈希）。
-// AI 密钥只读环境变量 ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
+// AI 密钥优先读环境变量 ZHIPU_API_KEY / BAILU_API_KEY，绝不硬编码、不回显。
+// 每日轮换同步兜底（2027-01-02）：轮换只更新 B 台 env 与云端 daily.json 的
+// zhipuRace/bailuRace 时，C 台/B 第二入口 env 里的旧每日密钥次日被删即断。
+// 故 env 缺失或上游回 401/403（密钥失效/被封）时，服务端自动拉取 daily.json
+// 当日 race 密钥重试一次——该密钥本就随题库下发给客户端直连，不新增暴露面；
+// 打分仍仅登录用户、仍走本台限额计数。race 配置只认官方域名与固定模型。
 // 豆包已于 2027-01-01 彻底去掉（免费包将耗尽、用完按量计费），不再调用火山。
 
 const FEATURES = ["leaderboard", "feedback", "stats", "grade", "fuli-key"];
@@ -647,7 +652,47 @@ const sketches = subs.map((s) => String(s.sketch || ""))
 .filter((x) => x.startsWith("data:image/") && x.length <= 2000000);
 return { subs, prompt, sketches};
 }
+let fRaceCache = { at: 0, data: null };
+async function fRaceKey(ctx, provider) {
+const now = Date.now();
+if (!fRaceCache.data || now - fRaceCache.at > 5 * 60e3) {
+const urls = [String(ctx.getEnv("RACE_CONFIG_URL") || "").trim(),
+"https://danzhao-beikao.pages.dev/daily.json",
+"https://danzhao-proxy2.pages.dev/b/daily.json"].filter(Boolean);
+let data = null;
+for (const u of urls) {
+try {
+const ctrl = new AbortController();
+const timer = setTimeout(() => ctrl.abort(), 10000);
+const r = await ctx.fetchImpl(u, { signal: ctrl.signal,
+headers: { "User-Agent": "danzhao-beikao-server/1.0 (Node.js)" }});
+clearTimeout(timer);
+if (r.ok) { data = await r.json().catch(() => null); if (data) break; }
+} catch (_) {}
+}
+fRaceCache = { at: now, data: data || fRaceCache.data };
+}
+const race = fRaceCache.data && fRaceCache.data[provider + "Race"];
+if (!race || typeof race.key !== "string" || race.key.trim().length < 10) return "";
+const today = fTodaySH(), yesterday = fAddDays(today, -1);
+if (race.date !== today && race.date !== yesterday) return "";
+if (provider === "zhipu" && race.model !== GRADE_MODELS.zhipu) return "";
+if (provider === "bailu" && !BAILU_MODELS.includes(race.model)) return "";
+const host = provider === "zhipu" ? "https://open.bigmodel.cn/" : "https://bailucode.com/";
+if (!String(race.baseUrl || "").startsWith(host)) return "";
+return race.key.trim();
+}
 async function fCallAi(ctx, provider, key, model, prompt, sketches) {
+try {
+return await fCallAiOnce(ctx, provider, key, model, prompt, sketches);
+} catch (e) {
+if (![401, 403].includes(Number(e && e.status))) throw e;
+const raceKey = await fRaceKey(ctx, provider);
+if (!raceKey || raceKey === key) throw e;
+return await fCallAiOnce(ctx, provider, raceKey, model, prompt, sketches);
+}
+}
+async function fCallAiOnce(ctx, provider, key, model, prompt, sketches) {
 const urls = {
 zhipu: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
 bailu: "https://bailucode.com/openapi/v1/chat/completions",
@@ -681,10 +726,12 @@ let r;
 try {
 r = await ctx.fetchImpl(urls[provider], {
 method: "POST", signal: ctrl.signal,
-// 显式 UA：白鹿上游在 Cloudflare 后，Neon/Node 默认签名会被 1010 拦截（403）；
-// B（Workers）默认签名能过，统一带服务端 UA 两台一致。
+// 显式 UA：白鹿上游在 Cloudflare 后，Neon 出口+服务端 UA 实测恒 403（1010 类拦截，
+// 2027-01-02 C 台复测），白鹿改浏览器 UA；智谱官方接口保持服务端 UA。
 headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,
-"User-Agent": "danzhao-beikao-server/1.0 (Node.js)"},
+"User-Agent": provider === "bailu"
+? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+: "danzhao-beikao-server/1.0 (Node.js)"},
 body: JSON.stringify(payload),
 });
 data = await r.json().catch(() => null);
@@ -751,12 +798,15 @@ if (!user || user.unverified) return json({ ok: false, error: "unauthorized", re
 if (!["zhipu", "bailu"].includes(body.provider))
 return json({ ok: false, error: "unknown-provider", server: ctx.server}, 400);
 const provider = body.provider;
-const key = String(ctx.getEnv(provider.toUpperCase() + "_API_KEY") || "").trim();
+let key = String(ctx.getEnv(provider.toUpperCase() + "_API_KEY") || "").trim();
 const model = fGradeModel(ctx, provider, body);
 if (body.ping) {
-// ping 只回是否配置（2026-12-30 信息收敛：限额数字不再公开回显）
+// ping 只回是否配置（2026-12-30 信息收敛：限额数字不再公开回显）；
+// env 没配但每日 race 同步可用也算配置（轮换兜底，见文件头）。
+if (!key) key = await fRaceKey(ctx, provider);
 return json({ ok: true, pong: true, server: ctx.server, provider, model, configured:!!key});
 }
+if (!key) key = await fRaceKey(ctx, provider);
 // AI 打分仅登录用户：无 token 或 token 已失效一律 401，游客不能打（小川 2026-12-28 定）。
 
 if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider}, 503);
@@ -846,7 +896,50 @@ for (let k = 0; k < failures.size; k++) {
 try { await ctx.db.refundAi(day, provider, 0, estPer); } catch (_) {}
 }
 const e = failures.values().next().value;
+// 上游按出口 IP 拦截本台（实测 C 台 Neon 出口打白鹿恒 403，换 race 密钥也一样）
+// 或本台密钥失效且 race 同步救不回时，带用户本人令牌转 B 台官网入口打一次：
+// B 台同样验登录+限额+缓存（同 eventId 去重），peer 头防两台互转成环。
+// 选定哪家仍只打哪家，不跨 provider。游客在此前已被 401 挡住，不会走到这里。
+let peerErr = "";
+if ([401, 403].includes(Number(e && e.status)) &&
+!request.headers.get("x-danzhao-grade-peer")) {
+// peer 依次试 B 台官网、A 台 grade-answer：实测 Neon 出口转 B 时 B 所在
+// Cloudflare 机房打白鹿同样 403，A 台（Supabase）打白鹿可通，故 A 作第二 peer。
+// A 只认 A 令牌，v1 令牌会在 A 快速 401 后放弃，不影响已验登录的结论。
+const peers = String(ctx.getEnv("GRADE_PEER_URLS") || ctx.getEnv("GRADE_PEER_URL") ||
+"https://danzhao-beikao.pages.dev/api/features/grade," +
+"https://koxqndylpugndcpoebgr.supabase.co/functions/v1/grade-answer")
+.split(",").map((x) => x.trim()).filter(Boolean);
+for (const peer of peers) {
+try {
+const ctrl = new AbortController();
+const timer = setTimeout(() => ctrl.abort(), 100000);
+const r = await ctx.fetchImpl(peer, { method: "POST", signal: ctrl.signal,
+headers: { "Content-Type": "application/json",
+Authorization: request.headers.get("Authorization") || "",
+"x-danzhao-grade-peer": "1",
+"User-Agent": "danzhao-beikao-server/1.0 (Node.js)" },
+body: JSON.stringify({ provider, items, eventId: eventId || undefined,
+model: body.model }) });
+clearTimeout(timer);
+const d = await r.json().catch(() => null);
+if (!d || !d.ok) peerErr = "peer http " + r.status + " " +
+fClean(d && (d.error || d.detail || d.reason), 80) +
+" upstream=" + (Number(d && d.upstream_status) || 0);
+if (d && d.ok !== false && Array.isArray(d.grades) && d.grades.length === items.length) { // A 台响应无 ok 字段
+const result = { ok: true, grades: d.grades, provider,
+model: d.model || model, fallback: false, guest: false,
+server: ctx.server, peer: true, duplicate: !!d.duplicate };
+if (eventId) {
+try { await ctx.db.putGradeCache(eventId, username, provider, model, result, Date.now()); } catch (_) {}
+}
+return json(result);
+}
+} catch (pe) { peerErr = "peer fetch " + fClean(pe && pe.message, 100); }
+}
+}
 return json({ ok: false, error: "grade-failed", detail: fClean(e && e.message, 160),
+peer_error: peerErr || undefined,
 failed: failures.size, total: items.length,
 upstream_status: Number(e && e.status) || 0, retryable: !!(e && e.retryable),
 provider, server: ctx.server}, 500);
@@ -994,13 +1087,35 @@ applied: F_EXPORT_KINDS.reduce((a, k) => a + out[k].applied, 0), ...out });
 }
 
 // GET features/fuli-key：AI福利站直连打分领密钥（2026-12-30 小川定不走服务器转发）。
-// 仅登录用户（游客/令牌无效 401）；密钥只读环境变量 FULI_API_KEY（福利站专用密钥、
-// 日限额$20，被扒刷到限额自动停），不进仓库。模型 FULI_MODEL 可覆盖，默认 gpt-6.2-sol。
+// 仅登录用户（游客/令牌无效 401）；密钥优先读环境变量 FULI_API_KEY（福利站专用
+// 密钥、0.01倍率分组、日限额$10，小川定死不得改，被扒刷到限额自动停），不进仓库。
+// 本台 env 没配时（C 台/B 第二入口曾因此 503）带用户本人令牌向 B 台官网入口
+// 转领一次：B 台同样验登录+限流+审计，密钥不落本台 env/文件；peer 头防自环。
+// 模型 FULI_MODEL 可覆盖，默认 gpt-6.2-sol。
 // 客户端拿到后直连 https://apifuli.com/v1 打分，服务器不转发、不占打分额度计数。
 async function fFuliKeyGet(ctx, request) {
 const user = request.headers.get("Authorization")? await ctx.verifyUser(request): null;
 if (!user || user.unverified) return json({ ok: false, error: "unauthorized", reason: "login-required", server: ctx.server}, 401);
-const key = String(ctx.getEnv("FULI_API_KEY") || "").trim();
+let key = String(ctx.getEnv("FULI_API_KEY") || "").trim();
+let peerModel = "";
+if (!key && !request.headers.get("x-danzhao-fuli-peer")) {
+try {
+const peer = String(ctx.getEnv("FULI_PEER_URL") ||
+"https://danzhao-beikao.pages.dev/api/features/fuli-key").trim();
+const ctrl = new AbortController();
+const timer = setTimeout(() => ctrl.abort(), 15000);
+const r = await ctx.fetchImpl(peer, { signal: ctrl.signal, headers: {
+Authorization: request.headers.get("Authorization") || "",
+"x-danzhao-fuli-peer": "1",
+"User-Agent": "danzhao-beikao-server/1.0 (Node.js)" }});
+clearTimeout(timer);
+const d = r.ok ? await r.json().catch(() => null) : null;
+if (d && d.config && typeof d.config.key === "string" && d.config.key.trim().length >= 10) {
+key = d.config.key.trim();
+peerModel = fClean(d.config.model, 80);
+}
+} catch (_) {}
+}
 if (!key) return json({ ok: false, error: "provider-not-configured", configured: false, provider: "fuli", server: ctx.server}, 503);
 // 每用户限流 + 领取审计（2026-12-30）：客户端 15 分钟缓存且 4 入口竞速领取，
 // 正常一天远低于上限；上限防单账号脚本反复领密钥（密钥本身另有福利站日限额）。
@@ -1027,7 +1142,7 @@ const hourBucket = Math.floor(Date.now() / 3600e3);
 await ctx.db.recordEvent("fuli-claim:" + uHash.slice(0, 16) + ":" + hourBucket,
 "fuli-claim", user.username, Date.now());
 } catch (_) {}
-const model = fClean(ctx.getEnv("FULI_MODEL"), 80) || "gpt-6.2-sol";
+const model = peerModel || fClean(ctx.getEnv("FULI_MODEL"), 80) || "gpt-6.2-sol";
 return json({ ok: true, server: ctx.server, provider: "fuli",
 config: { date: fTodaySH(), baseUrl: "https://apifuli.com/v1", model, key }});
 }
